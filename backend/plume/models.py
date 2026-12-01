@@ -978,8 +978,12 @@ class Lot(VatFacts):
         """Цена штуки — производная (`cost / qty`), без округления; `None` без кол-ва."""
         return self.cost / self.qty if self.qty else None
 
+    @property
+    def label(self):
+        return self.description or self.code or self.item.code
+
     def __str__(self):
-        return f'Lot#{self.pk} {self.item.code} ({self.project.code})'
+        return f'{self.label} ({self.project.code})'
 
 
 class StockMovement(models.Model):
@@ -1023,7 +1027,7 @@ class StockMovement(models.Model):
         ]
 
     def __str__(self):
-        return f'{self.type} lot{self.lot_id} {self.qty:+}'
+        return f'{self.type} · {self.lot} · {self.qty:+}'
 
 
 class StockLine(models.Model):
@@ -1062,8 +1066,13 @@ class StockLine(models.Model):
         — из дискриминатора родителя (совместим со старым именем FK)."""
         return self.document.kind if self.document_id else None
 
+    @property
+    def transfer_display_name(self):
+        # Старые строки передачи могли сохранить автоматически подставленный префикс.
+        return self.display_name.removeprefix(f'#{self.lot_id} ')
+
     def __str__(self):
-        return f'{self.doc_kind} lot{self.lot_id} {self.qty:+}'
+        return f'{self.doc_kind} · {self.lot} · {self.qty:+}'
 
 
 # --------------------------------------------------------------------------- #

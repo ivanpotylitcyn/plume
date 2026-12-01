@@ -45,7 +45,7 @@ export function ReceiptView({ receiptId, items, isNew, openItem, openPurchase, o
       remove: api.deleteReceipt,
       confirmDelete: { noun: 'поставку', lines: ['рождённые партии будут сняты'] },
     }, isNew)
-  const att = useAttachments('receipt', receiptId)   // загрузка — команда шапки (§13.8)
+  const att = useAttachments('receipt', receiptId, onChanged)   // загрузка — команда шапки (§13.8)
   // Фильтр строк по классу изделия — общий движок (2026-08-10): в УПД на сотню позиций
   // «покажи только конденсаторы» — тот же вопрос, что к составу прибора.
   const byCat = useCategoryFilter(c?.lots, l => l.item_category, receiptId)

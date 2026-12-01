@@ -6,15 +6,18 @@ import { num } from './status'
 
 interface Pair {
   lot_id: number; location_id: number; location_code: string; location_central: boolean
-  live_qty: number; lot_code: string; lot_description: string
+  live_qty: number; lot_code: string; lot_description: string; item_code: string
 }
 
 export const pairKey = (p: Pair) => `${p.lot_id}@${p.location_id}`
 
-// «#12 RC0603 · LAB · 30» — партия, её PN (или наименование), место и остаток там.
+export function lotPickerLabel(p: Pick<Pair, 'lot_code' | 'lot_description' | 'item_code'>): string {
+  return [...new Set([p.lot_code, p.lot_description, p.item_code].filter(Boolean))].join(' · ')
+}
+
+// «RC0603 · Резистор · LAB · 30» — данные партии, место и остаток там.
 // Центральный помечен: брать прямо оттуда можно, но это значит «без Требования».
-export function pairLabel(p: Pair, head?: string): string {
-  const name = p.lot_code || p.lot_description
-  return `${head ?? `#${p.lot_id}`}${name ? ` ${name}` : ''} · `
+export function pairLabel(p: Pair): string {
+  return `${lotPickerLabel(p)} · `
     + `${p.location_code}${p.location_central ? ' (центр.)' : ''} · ${num(p.live_qty)}`
 }

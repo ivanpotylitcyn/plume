@@ -15,6 +15,7 @@ import { FormShell, type FormTab } from './FormShell'
 import { MoneyBlock } from './StatPanel'
 import { Dropdown } from './Dropdown'
 import { AttachmentList, useAttachments } from './AttachmentPanel'
+import { lotPickerLabel } from './lotPairs'
 import { Anomaly, LotGlyph, count, num, sumByUom } from './status'
 import { EntityLink } from './EntityLink'
 
@@ -38,7 +39,7 @@ export function RelocationView({ relocationId, isNew, openItem, openLot, openPro
       remove: api.deleteRelocation,
       confirmDelete: { noun: 'перемещение', lines: ['ходы откатятся'] },
     }, isNew)
-  const att = useAttachments('relocation', relocationId)   // загрузка — команда шапки (§13.8)
+  const att = useAttachments('relocation', relocationId, onChanged)   // загрузка — команда шапки (§13.8)
 
   if (err && !c) return <div className="empty">Ошибка: {err}</div>
   if (!c) return <div className="empty">Загрузка…</div>
@@ -198,8 +199,7 @@ function GhostRow({ relocationId, lots, locs, busy, run }: {
         <Dropdown value={lotId} disabled={busy} placeholder="Партия…"
           onPick={v => pick(Number(v))} onClear={() => pick('')}
           options={lots.map(l => ({ value: l.lot_id,
-            label: `#${l.lot_id} ${l.item_code}` + (l.lot_description ? ` (${l.lot_description})` : '')
-              + ` · ${num(l.live_qty)} ${l.uom}` }))} />
+            label: `${lotPickerLabel(l)} · ${num(l.live_qty)} ${l.uom}` }))} />
       </td>
       <td className="c-desc">
         {picked?.item_description ?? ''}</td>

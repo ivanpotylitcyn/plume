@@ -36,7 +36,7 @@ export function ReassignmentView({ reassignmentId, isNew, openItem, openLot, ope
       remove: api.deleteReassignment,
       confirmDelete: { noun: 'перевод' },
     }, isNew)
-  const att = useAttachments('reassignment', reassignmentId)   // загрузка — команда шапки (§13.8)
+  const att = useAttachments('reassignment', reassignmentId, onChanged)   // загрузка — команда шапки (§13.8)
 
   if (err && !c) return <div className="empty">Ошибка: {err}</div>
   if (!c) return <div className="empty">Загрузка…</div>
@@ -166,7 +166,7 @@ function GhostRow({ reassignmentId, lots, busy, run }: {
         <Dropdown value={pick} disabled={busy} placeholder="Источник…"
           onPick={v => setPick(String(v))} onClear={() => setPick('')}
           options={lots.map(l => ({ value: pairKey(l),
-            label: pairLabel(l, `${l.project_code} · #${l.lot_id} ${l.item_code}`) }))} />
+            label: `${l.project_code} · ${pairLabel(l)}` }))} />
       </td>
       <td className="c-desc">
         {picked?.item_description ?? ''}</td>

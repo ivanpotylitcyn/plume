@@ -100,13 +100,20 @@ class StockLinesInline(_ReadOnlyInline):
     fields = ('lot', 'location', 'qty')
     verbose_name_plural = 'строки движения (правка — во фронте, через движок)'
 
+    def get_queryset(self, request):
+        return super().get_queryset(request).select_related('lot__item', 'lot__project', 'location')
+
 
 class KittingLinesInline(StockLinesInline):
     fields = ('lot', 'location', 'qty', 'date')
 
 
 class TransferLinesInline(StockLinesInline):
-    fields = ('lot', 'location', 'qty', 'display_name')
+    fields = ('lot', 'location', 'qty', 'transfer_display_name')
+
+    @admin.display(description='Отображаемое имя (накладная)')
+    def transfer_display_name(self, line):
+        return line.transfer_display_name
 
 
 class BornLotsInline(_ReadOnlyInline):
@@ -273,7 +280,7 @@ class StockDocumentAdmin(admin.ModelAdmin):
 # --- партии / движения: витрины движка ------------------------------------ #
 @admin.register(models.Lot)
 class LotAdmin(_ReadOnlyAdmin):
-    list_display = ('id', 'item', 'project', 'origin_kind', 'cost',
+    list_display = ('__str__', 'item', 'project', 'origin_kind', 'cost',
                     'code', 'description')
     list_filter = ('project',)
     search_fields = ('item__code', 'code', 'description')
@@ -288,13 +295,14 @@ class StockMovementAdmin(_ReadOnlyAdmin):
     list_display = ('id', 'lot', 'location', 'type', 'qty', 'source_type',
                     'source_id', 'created_at')
     list_filter = ('type', 'location')
+    list_select_related = ('lot__item', 'lot__project', 'location')
 
 
 @admin.register(models.StockLine)
 class StockLineAdmin(_ReadOnlyAdmin):
     list_display = ('id', 'doc_kind', 'lot', 'location', 'qty')
     list_filter = ('location',)
-    list_select_related = ('document', 'lot', 'location')
+    list_select_related = ('document', 'lot__item', 'lot__project', 'location')
 
 
 # --- вложения ------------------------------------------------------------- #

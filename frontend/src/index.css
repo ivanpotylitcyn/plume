@@ -155,6 +155,11 @@ body { overflow: hidden; }
 .ci-warning::before      { content: '\ea6c'; }  /* Ф17: расхождение контрагентов (не гейт) */
 .ci-clockface::before    { content: '\ec75'; }  /* строка заказа: ждём поставку */
 .ci-arrow-swap::before   { content: '\ebcb'; }
+.ci-arrow-circle-down::before { content: '\ebfc'; }
+.ci-send::before         { content: '\ec0f'; }
+.ci-zoom-in::before      { content: '\eb81'; }
+.ci-zoom-out::before     { content: '\eb82'; }
+.ci-move::before         { content: '\eb22'; }
 .ci-table::before        { content: '\ebb7'; }
 .ci-search::before       { content: '\ea6d'; }
 .ci-sign-out::before     { content: '\ea6e'; }
@@ -493,6 +498,9 @@ html.sash-drag, html.sash-drag * { cursor: col-resize !important; user-select: n
 .fs-list:is([data-fit="4"], [data-fit="5"]) table.grid :is(th, td).c-txt:not(.c-desc) {
   display: none; }
 .fs-list[data-fit="5"] { --col-key: var(--col-key-min); }
+.fs-list[data-fit="5"] table.requisition-lines td.c-fit .cell-ellip {
+  max-width: calc(var(--col-key-min) - 20px);
+}
 .fs-list[data-fit="5"] table.grid :is(th, td).c-desc.c-txt { display: none; }
 .fs-list > :first-child { margin-top: 0; }
 /* Замещающий текст пустого таба: дышит одинаково сверху и снизу — иначе липнет к

@@ -18,7 +18,7 @@ import { Field, TextField, viewDate } from './FormField'
 import { Stat, StatGroup, StatPanel, StatWarn } from './StatPanel'
 import { Dropdown } from './Dropdown'
 import { useCategoryFilter } from './ColumnFilter'
-import { EntityLink } from './EntityLink'
+import { EntityLink, LotLink } from './EntityLink'
 import { ask } from './dialog'
 
 export function ItemView({ itemId, items, isNew, openItem, openOrder, openProcurement,
@@ -237,7 +237,7 @@ export function ItemView({ itemId, items, isNew, openItem, openOrder, openProcur
       // один знак). Ф15: партия расфиксированного origin остаётся в списке (видно
       // входящий поток), но идёт нейтральным тоном — она не «исчерпана», а не принята.
       : <table className="grid">
-          <thead><tr><th className="rn">№</th><th className="gl" /><th className="c-key">Партия</th>
+          <thead><tr><th className="rn">№</th><th className="gl" />
             <th className="c-fit">Проект</th>
             <th className="num">Рожд.</th>
             <th className="num">Остаток</th>
@@ -247,10 +247,9 @@ export function ItemView({ itemId, items, isNew, openItem, openOrder, openProcur
           <tbody>{d.lots.map((l, i) => (
             <tr key={l.id} className="row">
               <td className="rn">{i + 1}</td>
-              <td className="gl"><LotGlyph native={d.native} liveQty={l.live_qty}
-                draft={!l.origin_locked} /></td>
-              <td className="c-key">
-                <EntityLink kind="lot" id={l.id} open={openLot}>#{l.id}</EntityLink></td>
+              <td className="gl"><LotLink id={l.id} open={openLot}>
+                <LotGlyph native={d.native} liveQty={l.live_qty} draft={!l.origin_locked} />
+              </LotLink></td>
               <td className="c-fit code">{l.project_code}</td>
               <td className="num">{num(l.qty_born)}</td>
               {/* Ф15: у партии черновика остатка нет вовсе — прочерк, а не 0 (ноль
@@ -260,8 +259,10 @@ export function ItemView({ itemId, items, isNew, openItem, openOrder, openProcur
                 : 'Партия ещё не на складе — зафиксируйте документ-origin'}>
                 {l.origin_locked ? num(l.live_qty) : '—'}</td>
               <td className="uom">{d.uom}</td>
-              <td className="c-fit">{l.lot_code || '—'}</td>
-              <td className="c-desc">{l.lot_description || '—'}</td>
+              <td className="c-txt">
+                <span className="cell-ellip" title={l.lot_code}>{l.lot_code || '—'}</span></td>
+              <td className="c-desc">
+                <span className="cell-ellip" title={l.lot_description}>{l.lot_description || '—'}</span></td>
             </tr>))}</tbody>
         </table>,
   })
@@ -274,8 +275,8 @@ export function ItemView({ itemId, items, isNew, openItem, openOrder, openProcur
     content: d.movements.length === 0
       ? <div className="tab-empty">Изделие ещё не двигалось по складу</div>
       : <table className="grid">
-          <thead><tr><th className="rn">№</th><th className="gl" /><th className="c-key">Ордер</th><th>Вид</th><th>Дата</th><th>Проект</th>
-            <th>Партия</th>
+          <thead><tr><th className="rn">№</th><th className="gl" /><th className="c-key">Ордер</th><th>Вид</th><th className="c-date">Дата</th><th>Проект</th>
+            <th className="c-name">Партия</th>
             <th className="num">Кол-во</th>
             <th className="uom">Ед.</th></tr></thead>
           <tbody>{d.movements.map((m, i) => (
@@ -291,9 +292,10 @@ export function ItemView({ itemId, items, isNew, openItem, openOrder, openProcur
               <td>
                 {ORDER_LABEL[m.kind as OrderKind] ?? m.kind}
                 {m.event === 'born' && <span className="hint">партия рождена</span>}</td>
-              <td>{m.date ?? '—'}</td>
+              <td className="c-date">{m.date ?? '—'}</td>
               <td className="code">{m.project_code}</td>
-              <td>#{m.lot_id}{m.lot_description && ` · ${m.lot_description}`}</td>
+              <td className="c-name"><EntityLink kind="lot" id={m.lot_id} open={openLot}
+                title={m.lot_label}>{m.lot_label}</EntityLink></td>
               <td className="num">{m.qty > 0 ? `+${num(m.qty)}` : num(m.qty)}</td>
               <td className="uom">{d.uom}</td>
             </tr>))}</tbody>

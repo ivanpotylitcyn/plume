@@ -37,7 +37,7 @@ export function KittingView({ kittingId, isNew, openItem, openProject, openLot, 
       remove: api.deleteKitting,
       confirmDelete: { noun: 'комплектацию', lines: ['рождённый прибор будет снят'] },
     }, isNew)
-  const att = useAttachments('kitting', kittingId)   // загрузка — команда шапки (§13.8)
+  const att = useAttachments('kitting', kittingId, onChanged)   // загрузка — команда шапки (§13.8)
   // Фильтр состава по классу компонента — общий движок (2026-08-10), как в форме
   // изделия и в закупочном контуре.
   const byCat = useCategoryFilter(c?.rows, r => r.component_category, kittingId)
@@ -58,7 +58,7 @@ export function KittingView({ kittingId, isNew, openItem, openProject, openLot, 
             Рождён лот-прибор:{' '}
             {c.born_lots.map(l => (
               <span key={l.id} className="seg">
-                <EntityLink kind="lot" id={l.id} open={openLot}>#{l.id}</EntityLink>
+                <EntityLink kind="lot" id={l.id} open={openLot}>{l.lot_description || l.lot_code || c.target_code}</EntityLink>
                 {' '}×{num(l.qty)} · {money(l.cost)}</span>
             ))}
           </div>

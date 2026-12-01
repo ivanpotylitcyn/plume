@@ -23,3 +23,14 @@ export const ORDER_KINDS: { kind: OrderKind; label: string }[] = [
 
 export const ORDER_LABEL =
   Object.fromEntries(ORDER_KINDS.map(k => [k.kind, k.label])) as Record<OrderKind, string>
+
+export const ORDER_ICON: Record<OrderKind, string> = {
+  receipt: 'package',
+  requisition: 'arrow-circle-down',
+  kitting: 'pass',
+  transfer: 'send',
+  reassignment: 'arrow-swap',
+  writeoff: 'zoom-out',
+  inventory: 'zoom-in',
+  relocation: 'move',
+}

@@ -1261,7 +1261,15 @@ class TransferFormTests(EngineTestBase):
         self.lot.save(update_fields=['description'])
         t = engine.create_transfer(self.prj, self.user, 'Н-1')
         line = engine.add_transfer_line(t, self.lot, D(1))
-        self.assertIn('ЗН-42', line.display_name)               # авто-метка лота
+        self.assertEqual(line.display_name, 'ЗН-42')
+        legacy_name = f'#{self.lot.id} ЗН-42'
+        engine.update_transfer_line(line, display_name=legacy_name)
+        row = engine.transfer_form(t)['lines'][0]
+        self.assertEqual(row['lot_id'], self.lot.id)
+        self.assertEqual(row['lot_label'], 'ЗН-42')
+        self.assertEqual(row['display_name'], 'ЗН-42')
+        line.refresh_from_db()
+        self.assertEqual(line.display_name, legacy_name)
 
     def test_number_required_at_lock_not_at_birth(self):
         """Ф12e: накладная рождается без номера, но не фиксируется без него."""
@@ -2545,18 +2553,19 @@ class ItemXlsxTests(EngineTestBase):
         # применение: где используется покупной винт
         self.assertEqual([r[1] for r in book['Применение'][1:]], ['DEV'])
         # склад: партия с живым остатком (6 приехало − 2 отдано... передача не заперта)
-        self.assertEqual(book['Склад'][1][1:5], [f'#{lot.id}', 'P1', 6, 6])
+        self.assertEqual(book['Склад'][1][1:5], [self.scr.code, 'P1', 6, 6])
         # движения: рождение помечено, расход виден расходом (знак сохраняем)
         moves = {r[2]: r for r in book['Движения'][1:]}
         self.assertIn('Поставка · партия рождена', moves)
+        self.assertEqual(moves['Передача'][5], self.scr.code)
         self.assertEqual(moves['Передача'][6], -2)
 
     def test_draft_lot_has_no_live_qty_in_stock_sheet(self):
         """Ф15: партия нефиксированного origin показывает прочерк, а не 0 — «едет,
         ещё не принято» (ноль читался бы как «израсходована»)."""
-        lot = self.receipt_lot(self.scr, self.prj, 5, locked=False)
+        self.receipt_lot(self.scr, self.prj, 5, locked=False)
         row = self._book(self.scr, engine.ITEM_XLSX_ALL)['Склад'][1]
-        self.assertEqual(row[1], f'#{lot.id}')
+        self.assertEqual(row[1], self.scr.code)
         self.assertEqual(row[4], '—')
 
     def test_component_without_bom_still_gets_an_empty_sheet(self):
@@ -4223,10 +4232,16 @@ class AttachmentHttpTests(TestCase):
         self.c.force_login(get_user_model().objects.get(is_superuser=True))
 
     def test_full_cycle(self):
+        def receipt_has_files():
+            return next(row['has_files'] for row in self.c.get('/api/receipts/').json()
+                        if row['id'] == self.receipt.id)
+
+        self.assertIs(receipt_has_files(), False)
         up = SimpleUploadedFile('scan.pdf', b'%PDF data', content_type='application/pdf')
         r = self.c.post(f'/api/attachments/receipt/{self.receipt.id}/',
                         {'file': up, 'description': 'скан'})
         self.assertEqual(r.status_code, 201)
+        self.assertIs(receipt_has_files(), True)
         aid = r.json()['id']
         lst = self.c.get(f'/api/attachments/receipt/{self.receipt.id}/').json()
         self.assertEqual(len(lst), 1)
@@ -4241,6 +4256,7 @@ class AttachmentHttpTests(TestCase):
         self.assertEqual(b''.join(dl.streaming_content), b'%PDF data')
         dr = self.c.delete(f'/api/attachments/{aid}/')
         self.assertEqual(dr.status_code, 204)
+        self.assertIs(receipt_has_files(), False)
         self.assertEqual(self.c.get(f'/api/attachments/receipt/{self.receipt.id}/').json(), [])
 
     def test_download_disposition_safe_inline_else_attachment(self):
@@ -5245,13 +5261,11 @@ class LotIdentifiersTests(EngineTestBase):
         lot = engine.add_receipt_lot(self.receipt, self.item, D(1),
                                      lot_code='PN-ONLY')
         # только PN → метка берёт PN (нет человеческого имени)
-        self.assertIn('PN-ONLY', engine._lot_label(lot))
+        self.assertEqual(lot.label, 'PN-ONLY')
         engine.update_receipt_lot(lot, lot_description='Человек')
         lot.refresh_from_db()
         # появилось имя → приоритет у него
-        label = engine._lot_label(lot)
-        self.assertIn('Человек', label)
-        self.assertNotIn('PN-ONLY', label)
+        self.assertEqual(lot.label, 'Человек')
 
     def test_reassignment_child_inherits_both(self):
         src = engine.add_receipt_lot(self.receipt, self.item, D(10),

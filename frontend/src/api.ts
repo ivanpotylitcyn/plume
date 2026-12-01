@@ -132,7 +132,7 @@ export interface ItemMovement {
   event: 'born' | 'move'
   kind: string; document_id: number; code: string | null; number: string
   date: string | null; locked: boolean; project_code: string
-  lot_id: number; lot_description: string; qty: number
+  lot_id: number; lot_description: string; lot_label: string; qty: number
 }
 // Блок «Деньги» изделия (волна 26). Покупное: ★ последняя цена по счёту; производимое:
 // ★ живой роллап по составу. Поля другой ветки не приходят.
@@ -248,13 +248,14 @@ export interface RequisitionRef {
 
 // ── Форма комплектации (волна 2 — записываемое ядро) ──
 export interface KittingRow {
+  has_files: boolean
   id: number; code: string | null; project_code: string
   target_code: string; target_description: string
   qty: number; locked: boolean; date: string | null
 }
 export interface CandidateLot extends LotPlace {
   lot_id: number; live_qty: number; cost: number; unit_cost: number | null
-  lot_code: string; origin: string; lot_description: string; item_native: boolean
+  item_code: string; lot_code: string; origin: string; lot_description: string; item_native: boolean
 }
 export interface RealLine {
   id: number; lot_id: number; lot_label: string; qty: number; date: string | null
@@ -352,6 +353,7 @@ export interface CounterpartyForm {
 
 // ── Приход / УПД (волна 3 — записываемое ядро) ──
 export interface ReceiptRow {
+  has_files: boolean
   id: number; code: string | null; number: string; date: string
   contractor_code: string; contractor_name: string
   project_code: string; locked: boolean; lines: number
@@ -446,6 +448,7 @@ export interface ProjectPurchaseRow {
 
 // ── Передача / Transfer (волна 5 — записываемое ядро) ──
 export interface TransferRow {
+  has_files: boolean
   id: number; code: string | null; number: string; date: string; project_code: string
   locked: boolean; lines: number
 }
@@ -472,6 +475,7 @@ export interface TransferForm extends Authored {
 
 // ── Списание / Writeoff (волна 6 — записываемое ядро) ──
 export interface WriteoffRow {
+  has_files: boolean
   id: number; code: string | null; number: string; date: string; project_code: string
   reason: string; locked: boolean; lines: number
 }
@@ -492,6 +496,7 @@ export interface WriteoffForm extends Authored {
 
 // ── Перевод / Reassignment (волна 6 — записываемое ядро) ──
 export interface ReassignmentRow {
+  has_files: boolean
   id: number; code: string | null; number: string; date: string; project_code: string
   locked: boolean; lines: number
 }
@@ -535,6 +540,7 @@ export interface LocationForm {
 
 // ── Перемещение / Relocation (волна 13 Ф3 — записываемое ядро) ──
 export interface RelocationRow {
+  has_files: boolean
   id: number; code: string | null; number: string; date: string; project_code: string
   locked: boolean; lines: number
 }
@@ -616,6 +622,7 @@ export interface LocationOrderRow extends DocRef {
 
 // ── Требование / Requisition (волна 27: Центральный → наша локация, официально) ──
 export interface RequisitionRow {
+  has_files: boolean
   id: number; code: string | null; number: string; date: string; project_code: string
   location_code: string; locked: boolean; lines: number
 }
@@ -636,6 +643,7 @@ export interface RequisitionForm extends Authored, LocationHead {
 
 // ── Инвентаризация / Inventory (волна 9 — записываемое ядро) ──
 export interface InventoryRow {
+  has_files: boolean
   id: number; code: string | null; description: string
   number: string; date: string; project_code: string
   locked: boolean; lines: number

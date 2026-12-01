@@ -16,7 +16,7 @@ import { Dropdown } from './Dropdown'
 import { AttachmentList, useAttachments } from './AttachmentPanel'
 import { Anomaly, LotGlyph, count, num, sumByUom } from './status'
 import { EntityLink } from './EntityLink'
-import { pairKey, pairLabel } from './lotPairs'
+import { pairLabel } from './lotPairs'
 
 export function RequisitionView({ requisitionId, isNew, openItem, openProject, openLot,
   openLocation, onChanged, onDeleted }: {
@@ -37,7 +37,7 @@ export function RequisitionView({ requisitionId, isNew, openItem, openProject, o
       remove: api.deleteRequisition,
       confirmDelete: { noun: 'требование', lines: ['выданные партии вернутся на Центральный'] },
     }, isNew)
-  const att = useAttachments('requisition', requisitionId)
+  const att = useAttachments('requisition', requisitionId, onChanged)
 
   if (err && !c) return <div className="empty">Ошибка: {err}</div>
   if (!c) return <div className="empty">Загрузка…</div>
@@ -52,7 +52,7 @@ export function RequisitionView({ requisitionId, isNew, openItem, openProject, o
   const tabs: FormTab[] = [
     { key: 'lines', label: 'Строки', icon: 'checklist',
       content: <>
-        <table className="grid">
+        <table className="grid requisition-lines">
           <thead>
             <tr>
               <th className="rn">№</th><th className="gl" /><th className="c-key">Партия</th>
@@ -127,7 +127,8 @@ function LineRow({ no, ln, requisitionId, locked, busy, openItem, openLot, run }
       <td className="c-key">
         <EntityLink kind="lot" id={ln.lot_id} open={openLot}>{ln.lot_label}</EntityLink></td>
       <td className="c-fit">
-        <EntityLink kind="item" id={ln.item_id} open={openItem}>{ln.item_code}</EntityLink></td>
+        <EntityLink kind="item" id={ln.item_id} open={openItem}
+          className="link cell-ellip" title={ln.item_code}>{ln.item_code}</EntityLink></td>
       <td className="c-desc">
         <span className="cell-ellip" title={ln.item_description}>{ln.item_description}</span></td>
       <td className="num">
@@ -151,27 +152,16 @@ function LineRow({ no, ln, requisitionId, locked, busy, openItem, openLot, run }
   )
 }
 
-// Призрачная строка: лот проекта, лежащий на Центральном, и кол-во (по умолчанию —
-// всё, что там лежит: обычно партию забирают целиком).
+// Выбор партии сразу добавляет её с остатком на Центральном. Количество
+// можно поправить в добавленной строке.
 function GhostRow({ requisitionId, lots, busy, disabled, run }: {
   requisitionId: number; lots: AvailableLot[]; busy: boolean; disabled: boolean
   run: (p: Promise<RequisitionForm>) => void
 }) {
-  const [pick, setPick] = useState('')
-  const [qty, setQty] = useState('')
-  const picked = lots.find(l => pairKey(l) === pick)
-  const off = busy || disabled
-
-  const choose = (key: string) => {
-    setPick(key)
-    const lot = lots.find(l => pairKey(l) === key)
-    setQty(lot ? String(lot.live_qty) : '')
-  }
-  const add = () => {
-    const q = Number(qty)
-    if (!picked || !(q > 0)) return
-    run(api.addRequisitionLine(requisitionId, { lot_id: picked.lot_id, qty: q }))
-    setPick(''); setQty('')
+  const add = (value: string | number) => {
+    const lot = lots.find(l => l.lot_id === value)
+    if (busy || disabled || !lot || lot.live_qty <= 0) return
+    run(api.addRequisitionLine(requisitionId, { lot_id: lot.lot_id, qty: lot.live_qty }))
   }
 
   return (
@@ -179,26 +169,16 @@ function GhostRow({ requisitionId, lots, busy, disabled, run }: {
       <td className="rn" />
       <td className="gl" />
       <td className="c-key" colSpan={2}>
-        <Dropdown value={pick} disabled={off}
+        <Dropdown value="" disabled={busy || disabled || lots.length === 0}
           placeholder={lots.length ? 'Партия на Центральном…' : 'на Центральном пусто'}
-          onPick={v => choose(String(v))} onClear={() => choose('')}
-          options={lots.map(l => ({ value: pairKey(l),
-            label: pairLabel(l, `#${l.lot_id} ${l.item_code}`) }))} />
+          onPick={add} options={lots.map(l => ({ value: l.lot_id, label: pairLabel(l) }))} />
       </td>
-      <td className="c-desc">{picked?.item_description ?? ''}</td>
-      <td className="num">
-        <input className="qty-in" value={qty} disabled={off || !picked} placeholder="0"
-          onChange={e => setQty(e.target.value)}
-          onKeyDown={e => { if (e.key === 'Enter') add() }} />
-      </td>
-      <td className="uom">{picked?.uom ?? ''}</td>
+      <td className="c-desc" />
+      <td className="num" />
+      <td className="uom" />
       <td className="num" />
       <td className="num" />
-      <td className="act">
-        <button className="fh-ctl icon fh-add" title="Добавить строку требования"
-          disabled={off || !picked || !(Number(qty) > 0)} onClick={add}>
-          <span className="ci ci-add" /></button>
-      </td>
+      <td className="act" />
     </tr>
   )
 }

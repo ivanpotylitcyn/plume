@@ -13,7 +13,7 @@ from decimal import Decimal, InvalidOperation
 from django.contrib.auth import (authenticate, get_user_model, login, logout,
                                 update_session_auth_hash)
 from django.core.exceptions import ValidationError
-from django.db.models import Count
+from django.db.models import Count, Exists, OuterRef
 from django.http import FileResponse, HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -730,10 +730,13 @@ def item_unlock(request, pk):
 # --------------------------------------------------------------------------- #
 #  Форма комплектации (волна 2 — записываемое ядро)
 # --------------------------------------------------------------------------- #
+_ORDER_HAS_FILES = Exists(models.Attachment.objects.filter(document_id=OuterRef("pk")))
+
+
 def _kitting_row(k):
     """Строка списка комплектаций для дерева навигации."""
     return {
-        'id': k.id, 'code': k.code, 'project_code': k.project.code,
+        'id': k.id, 'has_files': k.has_files, 'code': k.code, 'project_code': k.project.code,
         # Ф12e: прибор-цель выбирают в форме, у черновика его может не быть.
         'target_code': k.target_item.code if k.target_item_id else '',
         'target_description': (k.target_item.description
@@ -762,7 +765,8 @@ def kittings(request):
         return Response(engine.kitting_form(k), status=http.HTTP_201_CREATED)
 
     rows = [_kitting_row(k) for k in models.Kitting.objects
-            .select_related('project', 'target_item').order_by('-id')]
+            .select_related('project', 'target_item')
+            .annotate(has_files=_ORDER_HAS_FILES).order_by('-id')]
     return Response(rows)
 
 
@@ -922,7 +926,7 @@ def _receipt_row(r):
     Ф12e: поставщика у черновика может не быть (он обязателен к фиксации) — та же
     терпимость, что у `_kitting_row` и `receipt_form`."""
     return {
-        'id': r.id, 'code': r.code, 'number': r.number, 'date': r.date,
+        'id': r.id, 'has_files': r.has_files, 'code': r.code, 'number': r.number, 'date': r.date,
         'contractor_name': (r.contractor.description if r.contractor_id else ''),
         'project_code': r.project.code,
         'locked': r.locked, 'lines': r.lots.count(),
@@ -944,7 +948,8 @@ def receipts(request):
         return Response(engine.receipt_form(r), status=http.HTTP_201_CREATED)
 
     rows = [_receipt_row(r) for r in models.Receipt.objects
-            .select_related('contractor', 'project').order_by('-id')]
+            .select_related('contractor', 'project')
+            .annotate(has_files=_ORDER_HAS_FILES).order_by('-id')]
     return Response(rows)
 
 
@@ -1229,7 +1234,7 @@ def project_purchases(request, pk):
 def _transfer_row(t):
     """Строка списка передач для дерева навигации."""
     return {
-        'id': t.id, 'code': t.code, 'number': t.number, 'date': t.date,
+        'id': t.id, 'has_files': t.has_files, 'code': t.code, 'number': t.number, 'date': t.date,
         'project_code': t.project.code, 'locked': t.locked,
         'lines': t.lines.count(),
     }
@@ -1249,7 +1254,8 @@ def transfers(request):
         return Response(engine.transfer_form(t), status=http.HTTP_201_CREATED)
 
     rows = [_transfer_row(t) for t in models.Transfer.objects
-            .select_related('project', 'contractor').order_by('-id')]
+            .select_related('project', 'contractor')
+            .annotate(has_files=_ORDER_HAS_FILES).order_by('-id')]
     return Response(rows)
 
 
@@ -1350,7 +1356,7 @@ def project_available_lots(request, pk):
 def _relocation_row(r):
     """Строка списка перемещений для смешанного дерева ордеров."""
     return {
-        'id': r.id, 'code': r.code, 'number': r.number, 'date': r.date,
+        'id': r.id, 'has_files': r.has_files, 'code': r.code, 'number': r.number, 'date': r.date,
         'project_code': r.project.code, 'locked': r.locked,
         'lines': r.lines.count(),
     }
@@ -1370,7 +1376,8 @@ def relocations(request):
         return Response(engine.relocation_form(r), status=http.HTTP_201_CREATED)
 
     rows = [_relocation_row(r) for r in models.Relocation.objects
-            .select_related('project').order_by('-id')]
+            .select_related('project')
+            .annotate(has_files=_ORDER_HAS_FILES).order_by('-id')]
     return Response(rows)
 
 
@@ -1489,7 +1496,7 @@ def stock_lot(request, pk):
 def _requisition_row(r):
     """Строка списка требований для смешанного дерева ордеров."""
     return {
-        'id': r.id, 'code': r.code, 'number': r.number, 'date': r.date,
+        'id': r.id, 'has_files': r.has_files, 'code': r.code, 'number': r.number, 'date': r.date,
         'project_code': r.project.code, 'locked': r.locked,
         'location_code': r.location.code if r.location_id else '',
         'lines': r.lines.filter(qty__lt=0).count(),
@@ -1509,7 +1516,8 @@ def requisitions(request):
             return _bad(e.messages[0] if e.messages else e)
         return Response(engine.requisition_form(r), status=http.HTTP_201_CREATED)
     rows = [_requisition_row(r) for r in models.Requisition.objects
-            .select_related('project', 'location').order_by('-id')]
+            .select_related('project', 'location')
+            .annotate(has_files=_ORDER_HAS_FILES).order_by('-id')]
     return Response(rows)
 
 
@@ -1605,7 +1613,7 @@ def available_lots(request):
 # ── Списание / Writeoff ──
 def _writeoff_row(w):
     return {
-        'id': w.id, 'code': w.code, 'number': w.number, 'date': w.date,
+        'id': w.id, 'has_files': w.has_files, 'code': w.code, 'number': w.number, 'date': w.date,
         'project_code': w.project.code, 'reason': w.reason,
         'locked': w.locked, 'lines': w.lines.count(),
     }
@@ -1625,7 +1633,8 @@ def writeoffs(request):
         return Response(engine.writeoff_form(w), status=http.HTTP_201_CREATED)
 
     rows = [_writeoff_row(w) for w in models.Writeoff.objects
-            .select_related('project').order_by('-id')]
+            .select_related('project')
+            .annotate(has_files=_ORDER_HAS_FILES).order_by('-id')]
     return Response(rows)
 
 
@@ -1708,7 +1717,7 @@ def writeoff_unlock(request, pk):
 # ── Перевод / Reassignment ──
 def _reassignment_row(r):
     return {
-        'id': r.id, 'code': r.code, 'number': r.number, 'date': r.date,
+        'id': r.id, 'has_files': r.has_files, 'code': r.code, 'number': r.number, 'date': r.date,
         'project_code': r.project.code, 'locked': r.locked,
         'lines': r.lines.count(),
     }
@@ -1728,7 +1737,8 @@ def reassignments(request):
         return Response(engine.reassignment_form(r), status=http.HTTP_201_CREATED)
 
     rows = [_reassignment_row(r) for r in models.Reassignment.objects
-            .select_related('project').order_by('-id')]
+            .select_related('project')
+            .annotate(has_files=_ORDER_HAS_FILES).order_by('-id')]
     return Response(rows)
 
 
@@ -1810,7 +1820,7 @@ def reassignment_unlock(request, pk):
 # ── Инвентаризация / Inventory (записываемое ядро, волна 9) ──
 def _inventory_row(i):
     return {
-        'id': i.id, 'code': i.code, 'description': i.description,
+        'id': i.id, 'has_files': i.has_files, 'code': i.code, 'description': i.description,
         'number': i.number, 'date': i.date,
         'project_code': i.project.code,
         'locked': i.locked, 'lines': i.lots.count(),
@@ -1831,7 +1841,8 @@ def inventories(request):
         return Response(engine.inventory_form(i), status=http.HTTP_201_CREATED)
 
     rows = [_inventory_row(i) for i in models.Inventory.objects
-            .select_related('project').order_by('-id')]
+            .select_related('project')
+            .annotate(has_files=_ORDER_HAS_FILES).order_by('-id')]
     return Response(rows)
 
 

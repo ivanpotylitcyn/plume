@@ -659,7 +659,7 @@ def location_stock(location):
         if lot is None:
             continue
         rows.append({
-            'lot_id': lot.id, 'lot_label': _lot_label(lot),
+            'lot_id': lot.id, 'lot_label': lot.label,
             'lot_code': lot.code, 'lot_description': lot.description,
             'origin': lot.origin_kind, 'item_native': lot.item.native,          # глиф партии: форма = изделие/компонент (в27)
             'item_id': lot.item_id, 'item_code': lot.item.code,
@@ -1784,7 +1784,7 @@ def _candidate_rows(lots, places, location=None):
     """Строки пикера `available_lots` (пайка) — пары «лот @ локация»."""
     return _pair_rows(lots, places, lambda lot: {
         'lot_id': lot.id, 'unit_cost': lot.unit_cost, 'cost': lot.cost,
-        'lot_code': lot.code, 'origin': lot.origin_kind,
+        'item_code': lot.item.code, 'lot_code': lot.code, 'origin': lot.origin_kind,
         'lot_description': lot.description, 'item_native': lot.item.native,
     }, location)
 
@@ -1837,7 +1837,7 @@ def kitting_form(kitting):
     component_ids = [bl.component_id for bl in bom_lines]
     pierced_by_item = {}
     for kl in (kitting.lines.filter(lot__item__in=component_ids)
-               .select_related('lot', 'location')):
+               .select_related('lot__item', 'location')):
         pierced_by_item.setdefault(kl.lot.item_id, []).append(kl)
     supply = ProjectSupply(project)
     lots_by_item = {}
@@ -1859,7 +1859,7 @@ def kitting_form(kitting):
             pierced += mag
             real_lines.append({
                 'id': kl.id, 'lot_id': kl.lot_id,
-                'lot_label': f'#{kl.lot_id} {kl.lot.description or component.code}',
+                'lot_label': kl.lot.label,
                 'qty': mag, 'date': kl.date,
                 'location_code': kl.location.code,   # в27: откуда списали (выбор лота = места)
             })
@@ -3035,12 +3035,6 @@ def project_available_lots(project):
     })
 
 
-def _lot_label(lot):
-    """Человекочитаемая метка лота для накладной/строки (название / PN / артикул)."""
-    tail = lot.description or lot.code or lot.item.code
-    return f'#{lot.id} {tail}'
-
-
 def _location_header(doc):
     """«Куда» ордера для проекции шапки (волна 27): id + код + описание + центральный."""
     loc = doc.location
@@ -3075,11 +3069,11 @@ def transfer_form(transfer):
         total_qty += mag
         lines.append({
             'id': line.id, 'lot_id': lot.id,
-            'lot_label': _lot_label(lot),
+            'lot_label': lot.label,
             'origin': lot.origin_kind, 'item_native': lot.item.native,        # глиф партии: форма = изделие/компонент (в27)
             'item_id': lot.item_id, 'item_code': lot.item.code,
             'item_description': lot.item.description, 'uom': lot.item.uom,
-            'qty': mag, 'display_name': line.display_name,
+            'qty': mag, 'display_name': line.transfer_display_name,
             'lot_live_qty': live_by_lot[lot.id],   # остаток источника после отгрузки
             'lot_description': lot.description,
         })
@@ -3101,7 +3095,7 @@ def _movement_row(document, lot, qty, event):
         'kind': document.kind, 'document_id': document.id,
         'code': document.code, 'number': document.number, 'date': document.date,
         'locked': document.locked, 'project_code': document.project.code,
-        'lot_id': lot.id, 'lot_description': lot.description, 'qty': qty,
+        'lot_id': lot.id, 'lot_description': lot.description, 'lot_label': lot.label, 'qty': qty,
     }
 
 
@@ -3190,7 +3184,7 @@ def item_movements(item):
     rows += [
         _movement_row(line.document, line.lot, line.qty, 'move')
         for line in (models.StockLine.objects.filter(lot__item=item)
-                     .select_related('document', 'document__project', 'lot'))
+                     .select_related('document__project', 'lot__item'))
     ]
     rows.sort(key=lambda r: (r['date'] is not None, r['date'], r['document_id']),
               reverse=True)
@@ -3221,7 +3215,7 @@ def add_transfer_line(transfer, lot, qty, display_name='', location=None):
         raise ValidationError('Количество передачи должно быть положительным.')
     line = models.StockLine.objects.create(
         document=transfer, lot=lot, location=_line_location(lot, location), qty=-qty,
-        display_name=(display_name or '').strip() or _lot_label(lot))
+        display_name=(display_name or '').strip() or lot.label)
     rebuild_movements(lot)
     return line
 
@@ -3337,7 +3331,7 @@ def writeoff_form(writeoff):
         mag = -line.qty                       # знаковая строка (− расход) → магнитуда
         total_qty += mag
         lines.append({
-            'id': line.id, 'lot_id': lot.id, 'lot_label': _lot_label(lot),
+            'id': line.id, 'lot_id': lot.id, 'lot_label': lot.label,
             'origin': lot.origin_kind, 'item_native': lot.item.native,        # глиф партии: форма = изделие/компонент (в27)
             'item_id': lot.item_id, 'item_code': lot.item.code,
             'item_description': lot.item.description, 'uom': lot.item.uom,
@@ -3439,7 +3433,7 @@ def reassignment_form(reassignment):
         total_qty += mag
         born = _reassignment_born_lot(reassignment, src)
         lines.append({
-            'id': line.id, 'source_lot_id': src.id, 'lot_label': _lot_label(src),
+            'id': line.id, 'source_lot_id': src.id, 'lot_label': src.label,
             'origin': src.origin_kind, 'item_native': src.item.native,        # глиф партии: форма = изделие/компонент (в27)
             'source_project_code': src.project.code,
             'item_id': src.item_id, 'item_code': src.item.code,
@@ -3569,7 +3563,7 @@ def relocation_form(relocation):
         mag = (-src.qty) if src else (dst.qty if dst else ZERO)
         total_qty += mag
         moves.append({
-            'lot_id': lot.id, 'lot_label': _lot_label(lot),
+            'lot_id': lot.id, 'lot_label': lot.label,
             'origin': lot.origin_kind, 'item_native': lot.item.native,        # глиф партии: форма = изделие/компонент (в27)
             'item_id': lot.item_id, 'item_code': lot.item.code,
             'item_description': lot.item.description, 'uom': lot.item.uom, 'qty': mag,
@@ -3779,7 +3773,7 @@ def _doc_ref(doc):
 def _lot_ref(lot):
     return {'id': lot.id, 'code': lot.code, 'description': lot.description,
             'item_id': lot.item_id, 'item_code': lot.item.code,
-            'item_native': lot.item.native, 'label': _lot_label(lot)}
+            'item_native': lot.item.native, 'label': lot.label}
 
 
 def lot_money(lot, movements=None):
@@ -3904,7 +3898,7 @@ def lot_form(lot):
     origin = lot.origin
     return {
         'id': lot.id, 'code': lot.code, 'description': lot.description,
-        'label': _lot_label(lot),
+        'label': lot.label,
         'item_id': lot.item_id, 'item_code': lot.item.code,
         'item_description': lot.item.description, 'item_native': lot.item.native,
         'uom': lot.item.uom,
@@ -3963,7 +3957,7 @@ def requisition_form(requisition):
         mag = (-src.qty) if src else (dst.qty if dst else ZERO)
         total_qty += mag
         rows.append({
-            'lot_id': lot.id, 'lot_label': _lot_label(lot),
+            'lot_id': lot.id, 'lot_label': lot.label,
             'lot_code': lot.code, 'lot_description': lot.description,
             'origin': lot.origin_kind, 'item_native': lot.item.native,
             'item_id': lot.item_id, 'item_code': lot.item.code, 'item_native': lot.item.native,
@@ -4089,7 +4083,7 @@ def project_closure(project):
         if live == 0:
             continue
         residuals.append({
-            'lot_id': lot.id, 'lot_label': _lot_label(lot),
+            'lot_id': lot.id, 'lot_label': lot.label,
             'origin': lot.origin_kind, 'item_native': lot.item.native,          # глиф партии: форма = изделие/компонент (в27)
             'item_id': lot.item_id, 'item_code': lot.item.code,
             'item_description': lot.item.description, 'uom': lot.item.uom,
@@ -5353,17 +5347,17 @@ def item_xlsx(item, scope=ITEM_XLSX_BOM):
         headers=['№', 'Партия', 'Проект', 'Рожд.', 'Остаток', 'Ед.',
                  'PN', 'Наименование'],
         # Остаток партии черновика — прочерк, а не 0 (Ф15: «едет, ещё не принято»).
-        rows=[(f'#{lot.id}', lot.project.code, float(lot.qty),
+        rows=[(lot.label, lot.project.code, float(lot.qty),
                float(live_by_lot[lot.id]) if lot.origin.locked else '—',
                item.uom, lot.code, lot.description)
               for lot in item_lots],
-        widths=[5, 10, 16, 12, 12, 8, 22, 32])
+        widths=[5, 28, 16, 12, 12, 8, 22, 32])
     _xlsx_sheet(
         wb.create_sheet(), 'Движения',
         head=[],
         headers=['№', 'Ордер', 'Вид', 'Дата', 'Проект', 'Партия', 'Кол-во', 'Ед.'],
         rows=[(_movement_order_label(m), _movement_kind_label(m), _doc_date(m['date']),
-               m['project_code'], _movement_lot_label(m), float(m['qty']), item.uom)
+               m['project_code'], m['lot_label'], float(m['qty']), item.uom)
               for m in item_movements(item)],
         widths=[5, 22, 24, 12, 16, 28, 12, 8])
     return _xlsx_bytes(wb)
@@ -5379,11 +5373,6 @@ def _movement_kind_label(m):
     """Вид ордера; у рождения партии — с пометкой (на экране она идёт подсказкой)."""
     label = models.DocumentKind(m['kind']).label
     return f'{label} · партия рождена' if m['event'] == 'born' else label
-
-
-def _movement_lot_label(m):
-    """Партия в ленте: `#id`, плюс имя из УПД, когда оно есть."""
-    return f'#{m["lot_id"]} · {m["lot_description"]}' if m['lot_description'] else f'#{m["lot_id"]}'
 
 
 # --------------------------------------------------------------------------- #
@@ -5895,7 +5884,7 @@ def inventory_form(inventory):
             'cost': lot.cost, 'unit_cost': lot.unit_cost, 'lot_description': lot.description,
             'lot_code': lot.code,
             'predecessor_id': lot.predecessor_id,
-            'predecessor_label': _lot_label(pred) if pred else '',
+            'predecessor_label': pred.label if pred else '',
             'consumed': lot.id in consumed,
         })
     return {

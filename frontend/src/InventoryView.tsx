@@ -33,7 +33,7 @@ export function InventoryView({ inventoryId, items, isNew, openItem, openLot, op
       remove: api.deleteInventory,
       confirmDelete: { noun: 'инвентаризацию' },
     }, isNew)
-  const att = useAttachments('inventory', inventoryId)   // загрузка — команда шапки (§13.8)
+  const att = useAttachments('inventory', inventoryId, onChanged)   // загрузка — команда шапки (§13.8)
 
   if (err && !c) return <div className="empty">Ошибка: {err}</div>
   if (!c) return <div className="empty">Загрузка…</div>

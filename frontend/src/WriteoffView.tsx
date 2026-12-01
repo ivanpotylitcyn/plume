@@ -36,7 +36,7 @@ export function WriteoffView({ writeoffId, isNew, openItem, openLot, openProject
       remove: api.deleteWriteoff,
       confirmDelete: { noun: 'списание' },
     }, isNew)
-  const att = useAttachments('writeoff', writeoffId)   // загрузка — команда шапки (§13.8)
+  const att = useAttachments('writeoff', writeoffId, onChanged)   // загрузка — команда шапки (§13.8)
 
   if (err && !c) return <div className="empty">Ошибка: {err}</div>
   if (!c) return <div className="empty">Загрузка…</div>
@@ -165,7 +165,7 @@ function GhostRow({ writeoffId, lots, busy, run }: {
         <Dropdown value={pick} disabled={busy} placeholder="Партия…"
           onPick={v => setPick(String(v))} onClear={() => setPick('')}
           options={lots.map(l => ({ value: pairKey(l),
-            label: pairLabel(l, `#${l.lot_id} ${l.item_code}`) }))} />
+            label: pairLabel(l) }))} />
       </td>
       <td className="c-desc">
         {picked?.item_description ?? ''}</td>

@@ -17,7 +17,7 @@ import { LibraryImportView } from './LibraryImportView'
 import { PurchaseView } from './PurchaseView'
 import { ProcurementView } from './ProcurementView'
 import { OrderForm } from './OrderForm'
-import { ORDER_KINDS, ORDER_LABEL, type OrderKind } from './orders'
+import { ORDER_ICON, ORDER_KINDS, ORDER_LABEL, type OrderKind } from './orders'
 import { LocationView } from './LocationView'
 import { LotView } from './LotView'
 import { CounterpartyView } from './CounterpartyView'
@@ -52,10 +52,10 @@ import { Sash, loadSide, saveSide, type Side } from './Sash'
 // Ключи detail-выбора, относящиеся к ордеру (для подсветки строки в едином списке).
 const ORDER_SEL_KINDS = new Set(ORDER_KINDS.map(k => k.kind as string))
 
-// Нормализованная строка единого списка ордеров (собирается клиентски из 6 фидов).
+// Нормализованная строка единого списка ордеров.
 interface OrderEntry {
   kind: OrderKind; id: number; code: string; name: string
-  projectCode: string; locked: boolean; date: string | null
+  projectCode: string; locked: boolean; hasFiles: boolean; date: string | null
 }
 
 export default function App() {
@@ -284,21 +284,29 @@ export default function App() {
   const orderEntries = useMemo<OrderEntry[]>(() => {
     const es: OrderEntry[] = []
     receipts.forEach(r => es.push({ kind: 'receipt', id: r.id, code: r.code || r.number,
-      name: r.contractor_name, projectCode: r.project_code, locked: r.locked, date: r.date }))
+      name: r.contractor_name, projectCode: r.project_code, locked: r.locked,
+      hasFiles: r.has_files, date: r.date }))
     kittings.forEach(k => es.push({ kind: 'kitting', id: k.id, code: k.code || k.target_code,
-      name: k.target_description, projectCode: k.project_code, locked: k.locked, date: k.date }))
+      name: k.target_description, projectCode: k.project_code, locked: k.locked,
+      hasFiles: k.has_files, date: k.date }))
     transfers.forEach(t => es.push({ kind: 'transfer', id: t.id, code: t.code || t.number,
-      name: t.project_code, projectCode: t.project_code, locked: t.locked, date: t.date }))
+      name: t.project_code, projectCode: t.project_code, locked: t.locked,
+      hasFiles: t.has_files, date: t.date }))
     reassignments.forEach(r => es.push({ kind: 'reassignment', id: r.id, code: r.code || r.number,
-      name: r.project_code, projectCode: r.project_code, locked: r.locked, date: r.date }))
+      name: r.project_code, projectCode: r.project_code, locked: r.locked,
+      hasFiles: r.has_files, date: r.date }))
     writeoffs.forEach(w => es.push({ kind: 'writeoff', id: w.id, code: w.code || w.number,
-      name: w.reason, projectCode: w.project_code, locked: w.locked, date: w.date }))
+      name: w.reason, projectCode: w.project_code, locked: w.locked,
+      hasFiles: w.has_files, date: w.date }))
     inventories.forEach(i => es.push({ kind: 'inventory', id: i.id, code: i.code || i.number,
-      name: i.description, projectCode: i.project_code, locked: i.locked, date: i.date }))
+      name: i.description, projectCode: i.project_code, locked: i.locked,
+      hasFiles: i.has_files, date: i.date }))
     relocations.forEach(r => es.push({ kind: 'relocation', id: r.id, code: r.code || r.number,
-      name: r.project_code, projectCode: r.project_code, locked: r.locked, date: r.date }))
+      name: r.project_code, projectCode: r.project_code, locked: r.locked,
+      hasFiles: r.has_files, date: r.date }))
     requisitions.forEach(r => es.push({ kind: 'requisition', id: r.id, code: r.code || r.number,
-      name: r.location_code, projectCode: r.project_code, locked: r.locked, date: r.date }))
+      name: r.location_code, projectCode: r.project_code, locked: r.locked,
+      hasFiles: r.has_files, date: r.date }))
     return es.sort(newestFirst)
   }, [receipts, kittings, transfers, reassignments, writeoffs, inventories, relocations,
       requisitions])
@@ -356,7 +364,7 @@ export default function App() {
     locationRows.forEach(l => e.push({ key: `loc${l.id}`, code: l.code, name: l.description,
       kind: 'Локация', open: () => openLocation(l.id) }))
     // Волна 27: партии ищутся по PN и наименованию — «сколько у нас лотов этого контроллера».
-    stockRows.forEach(r => e.push({ key: `lot${r.id}`, code: r.code || r.description || `#${r.id}`,
+    stockRows.forEach(r => e.push({ key: `lot${r.id}`, code: r.code || r.description || r.item_code,
       name: r.description || r.item_code, kind: 'Партия', open: () => openLot(r.id) }))
     // Волна 20: контрагент ищется по коду-жаргону («КОМПЭЛ»), как и всё остальное;
     // у старых записей кода может не быть — тогда в палитру идёт описание.
@@ -796,9 +804,7 @@ function StockList({ rows, locations, selId, onSelect }: {
   )
 }
 
-// Единый список ордеров (Ф1b-флагман): смешанный фид 6 типов, два фильтра — по типу
-// (kind) и проекту. Строка = статусный глиф · моно-№ · подпись типа справа. Ключ
-// строки — `kind:id` (id пересекаются между таблицами документов).
+// В едином списке ордеров ключ строки — `kind:id`: идентификаторы разных видов могут совпадать.
 function OrderList({ entries, selKey, onSelect, onNew }: {
   entries: OrderEntry[]; selKey: string | null
   onSelect: (e: OrderEntry) => void; onNew: (kind: OrderKind) => void
@@ -874,17 +880,22 @@ function OrderList({ entries, selKey, onSelect, onNew }: {
             {ORDER_KINDS.map(k => (
               <div key={k.kind} className="typeahead-item"
                 onClick={() => { setMenu(false); onNew(k.kind) }}>
+                <span className={`ci ci-${ORDER_ICON[k.kind]}`} aria-hidden="true" />
                 <span className="code">{k.label}</span>
               </div>
             ))}
           </AnchoredMenu>}
         {shown.map(e => {
           const key = `${e.kind}:${e.id}`
+          const issues = [!e.locked && 'Ордер расфиксирован', !e.hasFiles && 'Нет вложений']
+            .filter(Boolean)
+          const status = issues.join(' · ') || 'Ордер зафиксирован, есть вложения'
           return (
             <div key={key} className={'tree-item' + (selKey === key ? ' sel' : '')}
-              onClick={() => onSelect(e)} title={ORDER_LABEL[e.kind]}>
-              <StatusGlyph locked={e.locked} />
-              <span className="code" title={e.code}>{e.code}</span>
+              onClick={() => onSelect(e)} title={`${ORDER_LABEL[e.kind]} · ${status}`}>
+              <span className={`ci sg ci-${ORDER_ICON[e.kind]} ${issues.length ? 'sg-wip' : 'sg-ok'}`}
+                role="img" aria-label={status} title={status} />
+              <span className="code" title={[e.code, status].filter(Boolean).join(' · ')}>{e.code}</span>
               <span className="row-tag">{ORDER_LABEL[e.kind]}</span>
             </div>
           )
