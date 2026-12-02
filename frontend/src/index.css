@@ -302,7 +302,8 @@ html.sash-drag, html.sash-drag * { cursor: col-resize !important; user-select: n
    собственную ширину `size`, и без этого оба останавливались, где им удобно. */
 .list-filters { padding: 0 8px 6px; display: flex; flex-direction: column; gap: 4px; }
 .list-filters .dd { display: flex; flex: 1 1 0; min-width: 0; }
-.list-filters .dd input.list-proj { width: 100%; min-width: 0; }
+/* Шеврон привязан к обёртке, поэтому поле должно заполнить её и после 320px. */
+.list-filters .dd input.list-proj { width: 100%; min-width: 0; max-width: none; }
 .list-filter { background: var(--bg); color: var(--fg); border: 1px solid var(--border-strong);
   border-radius: 3px; padding: 3px 7px; font-family: var(--font-mono); font-size: 12px; }
 .list-filter:focus { outline: none; border-color: var(--accent); }
