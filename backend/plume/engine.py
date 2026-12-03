@@ -317,6 +317,62 @@ def rebuild_document_movements(doc):
         rebuild_movements(lot)
 
 
+def _lock_stock_projects(project_ids):
+    # Один порядок для переводов в обе стороны. Вычисление queryset берёт замки.
+    list(models.Project.objects.filter(pk__in=project_ids).order_by('pk')
+         .select_for_update().values_list('pk', flat=True))
+
+
+def _lock_stock_change(doc, *extra_projects):
+    """Вызов внутри atomic до чтения остатков или записи строк ордера."""
+    doc.refresh_from_db(from_queryset=type(doc).objects.select_for_update())
+    projects = {doc.project_id, *extra_projects}
+    if doc.kind == models.DocumentKind.REASSIGNMENT:
+        projects.update(doc.lines.values_list('lot__project_id', flat=True))
+    _lock_stock_projects(projects)
+
+
+def _reserved_stock(project_id):
+    return models.KittingReservation.objects.filter(document__project_id=project_id)
+
+
+def _project_stock(project_id, item_ids):
+    return _sum_by(models.StockMovement.objects.filter(
+        lot__project_id=project_id, lot__item_id__in=item_ids), 'lot__item_id')
+
+
+def _stock_delta(doc, direction):
+    changes = {}
+    sources = doc.lines.values('lot__project_id', 'lot__item_id').annotate(total=Sum('qty'))
+    born = doc.lots.values('project_id', 'item_id').annotate(total=Sum('qty'))
+    for pid, item_id, qty in sources.order_by().values_list(
+            'lot__project_id', 'lot__item_id', 'total'):
+        changes.setdefault(pid, {})[item_id] = direction * qty
+    for pid, item_id, qty in born.order_by().values_list('project_id', 'item_id', 'total'):
+        amounts = changes.setdefault(pid, {})
+        amounts[item_id] = amounts.get(item_id, ZERO) + direction * qty
+    return changes
+
+
+def _protect_kitting_reservations(doc, direction):
+    """Уменьшение остатка должно оставить покрытие чужих резервов."""
+    for project_id, changes in _stock_delta(doc, direction).items():
+        decreasing = [item_id for item_id, change in changes.items() if change < 0]
+        if not decreasing:
+            continue
+        reserved = _sum_by(_reserved_stock(project_id).filter(item_id__in=decreasing)
+                           .exclude(document_id=doc.pk), 'item_id')
+        if not reserved:
+            continue
+        stock = _project_stock(project_id, reserved)
+        for item_id, qty in reserved.items():
+            if stock.get(item_id, ZERO) + changes[item_id] < qty:
+                code = models.Item.objects.values_list('code', flat=True).get(pk=item_id)
+                raise ValidationError(
+                    f'{code}: операция затрагивает резерв другой комплектации.')
+
+
+@transaction.atomic
 def lock_document(doc, rows, empty_msg):
     """Поставить единый мягкий замок (edit-freeze формы) + материализовать склад.
 
@@ -324,15 +380,21 @@ def lock_document(doc, rows, empty_msg):
     расходных): нельзя зафиксировать пустой документ. Ф15: фиксация — момент, когда
     документ становится виден складу (до неё его строки не двигали ничего).
     """
+    _lock_stock_change(doc)
     if not rows.exists():
         raise ValidationError(empty_msg)
     _require_header(doc)
+    if doc.kind == models.DocumentKind.RECEIPT:
+        vat.check_totals(doc, rows.all(), 'cost')
+    if not doc.locked:
+        _protect_kitting_reservations(doc, 1)
     doc.locked = True
     doc.save(update_fields=['locked'])
     rebuild_document_movements(doc)
     return doc
 
 
+@transaction.atomic
 def unlock_document(doc):
     """Снять единый мягкий замок: форма снова правима, движения документа сняты.
 
@@ -341,12 +403,16 @@ def unlock_document(doc):
     расфиксация возвращает документ в черновики и **со склада убирает** — расход
     источников отпускается, рождённые партии перестают лежать на складе.
     """
+    _lock_stock_change(doc)
+    if doc.locked:
+        _protect_kitting_reservations(doc, -1)
     doc.locked = False
     doc.save(update_fields=['locked'])
     rebuild_document_movements(doc)
     return doc
 
 
+@transaction.atomic
 def delete_stock_document(doc):
     """Удалить складской ордер (отмена = удаление, канон В13 Ф1 — не копим надгробия).
 
@@ -361,6 +427,7 @@ def delete_stock_document(doc):
     расходных `StockLine` + вложений), затем пересобираем движения лотов-источников
     (снять их `−ISSUE`). Файлы вложений чистим отдельно — каскад БД их бы осиротил.
     """
+    _lock_stock_change(doc)
     if doc.locked:
         raise ValidationError(
             'Документ зафиксирован — сперва расфиксируйте его для удаления.')
@@ -541,6 +608,9 @@ def rebuild_movements(lot):
     — эта функция единственный писатель `StockMovement`, поэтому остатки, дефицит,
     карта складов и бюджет подчиняются правилу автоматически.
     """
+    # Объект строки мог быть загружен до взятия замка проекта, в том числе
+    # с прежними количеством лота и состоянием ордера-источника.
+    lot.refresh_from_db(fields=['qty', 'cost', 'origin'])
     lot.movements.all().delete()
     rows = []
 
@@ -765,6 +835,93 @@ def _cost_by(qs, key):
             if r[key] is not None}
 
 
+def item_bom_stock(lines):
+    """Остатки по локациям и свободное количество по прямому составу."""
+    balances = {}
+    locations = {}
+    item_ids = [line.component_id for line in lines]
+    movements = models.StockMovement.objects.filter(lot__item_id__in=item_ids)
+    for iid, pid, lid, code, qty in (movements.values_list(
+            'lot__item_id', 'lot__project_id', 'location_id', 'location__code')
+            .annotate(total=Sum('qty')).exclude(total=0).order_by('location__code')):
+        balances.setdefault(iid, {}).setdefault(pid, {})[lid] = qty
+        place = locations.setdefault(iid, {}).setdefault(lid, {
+            'code': code, 'qty': ZERO, 'reserved': ZERO,
+        })
+        place['qty'] += qty
+
+    reserves = {}
+    for iid, pid, code, qty in (models.KittingReservation.objects.filter(item_id__in=item_ids)
+            .values_list('item_id', 'document__project_id', 'document__project__code')
+            .annotate(total=Sum('qty')).order_by('document__project__code')):
+        reserves.setdefault(iid, {})[pid] = (code, qty)
+
+    expected = {}
+    for line, _received, rest in _open_purchase_lines(models.PurchaseLine.objects.filter(item_id__in=item_ids)):
+        if rest:
+            key = line['item_id'], line['purchase__procurement__project_id']
+            expected[key] = expected.get(key, ZERO) + rest
+    in_progress = {
+        (iid, pid): qty
+        for iid, pid, qty in (models.Kitting.objects.filter(
+                              locked=False, target_item_id__in=item_ids, target_item__native=True)
+                              .values_list('target_item_id', 'project_id')
+                              .annotate(total=Sum('qty')).filter(total__gt=0).order_by())
+    }
+    supply_projects = {}
+    for iid, pid in expected.keys() | in_progress.keys():
+        supply_projects.setdefault(iid, set()).add(pid)
+
+    rows = {}
+    project_ids = set()
+    for line in lines:
+        iid = line.component_id
+        amounts = balances.get(iid, {})
+        reserved = reserves.get(iid, {})
+        places = locations.get(iid, {})
+        projects = {}
+        project_reserves = []
+        for pid in amounts.keys() | reserved.keys() | supply_projects.get(iid, set()):
+            by_place = amounts.get(pid, {})
+            qty = sum(by_place.values(), ZERO)
+            code, held = reserved.get(pid, ('', ZERO))
+            free = max(qty - held, ZERO)
+            projects[pid] = {
+                'free': free, 'reserved': held,
+                'kits': int(free // line.qty) if line.qty > 0 else 0,
+                'expected': expected.get((iid, pid), ZERO),
+                'in_progress': in_progress.get((iid, pid), ZERO),
+            }
+            if held:
+                positive_places = [lid for lid, amount in by_place.items() if amount > 0]
+                # Резерв привязан к проекту. Его можно отнести к складу, только
+                # когда весь резерв заведомо покрывается одной доступной локацией.
+                if len(positive_places) == 1 and qty >= held:
+                    places[positive_places[0]]['reserved'] += held
+                else:
+                    project_reserves.append({'code': code, 'qty': held})
+
+        project_ids.update(amounts.keys() | reserved.keys())
+        total_free = sum((p['free'] for p in projects.values()), ZERO)
+        rows[line.id] = {
+            'total': {
+                'qty': sum((p['qty'] for p in places.values()), ZERO),
+                'kits': int(total_free // line.qty) if line.qty > 0 else 0,
+                'locations': [p for p in places.values() if p['qty'] or p['reserved']],
+                'project_reserves': sorted(project_reserves, key=lambda p: p['code']),
+            },
+            'projects': projects,
+        }
+    return {
+        'rows': rows,
+        'total_kits': min((r['total']['kits'] for r in rows.values()), default=None),
+        'project_kits': {
+            pk: min(row['projects'].get(pk, {}).get('kits', 0) for row in rows.values())
+            for pk in project_ids
+        },
+    }
+
+
 class ProjectSupply:
     """Снимок снабжения проекта — все члены баланса (`_balance`) сразу по всем Item.
 
@@ -873,21 +1030,16 @@ class ProjectSupply:
     def _purchase_rest(self):
         """Остаток зафиксированных заказов проекта по Item: (кол-во, деньги по счёту)."""
         def build():
-            lines = list(models.PurchaseLine.objects.filter(
-                purchase__procurement__project=self.project, purchase__locked=True,
-            ).values_list('purchase_id', 'item_id', 'qty', 'price'))
-            received = _received_by(models.Lot.objects.filter(
-                origin__purchase__in={pu for pu, _i, _q, _p in lines}))
+            lines = models.PurchaseLine.objects.filter(purchase__procurement__project=self.project)
             qty_rest, cost_rest = {}, {}
-            for pu, item_id, qty, price in lines:
-                got = received.get((pu, item_id), ZERO)
-                rest = max(ZERO, qty - got)
+            for line, got, rest in _open_purchase_lines(lines):
+                item_id = line['item_id']
                 qty_rest[item_id] = qty_rest.get(item_id, ZERO) + rest
                 # Волна 26: «ждём» — то же правило, что у формы заказа (`line_flow_money`),
                 # до копейки; у зафиксированного заказа цена обязательна, но страхуемся.
                 if rest:
                     cost_rest[item_id] = (cost_rest.get(item_id, ZERO)
-                                          + line_flow_money(price, qty, got)[1])
+                                          + line_flow_money(line['price'], line['qty'], got)[1])
             return qty_rest, cost_rest
         return self._get('purchase_rest', build)
 
@@ -1035,6 +1187,18 @@ def _received_by(lots):
     rows = (lots.filter(origin__locked=True)
             .values('origin__purchase', 'item').annotate(s=Sum('qty')).order_by())
     return {(r['origin__purchase'], r['item']): r['s'] or ZERO for r in rows}
+
+
+def _open_purchase_lines(lines):
+    """Зафиксированные строки заказа с фактом поставки и остатком к получению."""
+    lines = list(lines.filter(purchase__locked=True).values(
+        'purchase_id', 'purchase__procurement__project_id', 'item_id', 'qty', 'price'))
+    received = _received_by(models.Lot.objects.filter(
+        origin__purchase__in={line['purchase_id'] for line in lines},
+        item_id__in={line['item_id'] for line in lines}))
+    for line in lines:
+        got = received.get((line['purchase_id'], line['item_id']), ZERO)
+        yield line, got, max(ZERO, line['qty'] - got)
 
 
 def _purchase_received(purchase):
@@ -1809,6 +1973,58 @@ def create_kitting(project, user, target_item=None, qty=None, date=None):
                        target_item=target_item, qty=qty)
 
 
+def _kitting_needs(kitting):
+    if not kitting.target_item_id or not kitting.qty:
+        return {}
+    return {
+        component_id: (per_unit * kitting.qty).quantize(Decimal('0.0001'), rounding=ROUND_CEILING)
+        for component_id, per_unit in kitting.target_item.bom_lines.values_list('component_id', 'qty')
+        if per_unit > 0
+    }
+
+
+@transaction.atomic
+def set_kitting_reservation(kitting, component_id=None, *, release=False):
+    """Резервировать или освободить весь запуск либо один прямой компонент."""
+    _lock_stock_change(kitting)
+    if kitting.kind != models.DocumentKind.KITTING:
+        raise ValidationError('Резерв доступен только для комплектации.')
+    _require_unlocked(kitting)
+    own = kitting.kitting_reservations
+    if release:
+        (own.all() if component_id is None else own.filter(item_id=component_id)).delete()
+        return
+    needs = _kitting_needs(kitting)
+    if component_id is not None:
+        if component_id not in needs:
+            raise ValidationError('Выберите компонент из состава комплектации.')
+        needs = {component_id: needs[component_id]}
+    if not needs:
+        raise ValidationError('Укажите изделие с составом и количество образцов.')
+
+    balances = _project_stock(kitting.project_id, needs)
+    other = _sum_by(_reserved_stock(kitting.project_id).filter(item_id__in=needs)
+                    .exclude(document_id=kitting.pk), 'item_id')
+    existing = {row.item_id: row for row in own.filter(item_id__in=needs)}
+    positive = set()
+    created, changed = [], []
+    for item_id, need in needs.items():
+        qty = min(need, balances.get(item_id, ZERO) - other.get(item_id, ZERO))
+        if qty <= 0:
+            continue
+        positive.add(item_id)
+        row = existing.get(item_id)
+        if row is None:
+            created.append(models.KittingReservation(document=kitting, item_id=item_id, qty=qty))
+        elif row.qty != qty:
+            row.qty = qty
+            changed.append(row)
+    scope = own.all() if component_id is None else own.filter(item_id=component_id)
+    scope.exclude(item_id__in=positive).delete()
+    own.bulk_create(created)
+    own.bulk_update(changed, ['qty'])
+
+
 def kitting_form(kitting):
     """Проекция формы сборки (1 уровень BOM целевого прибора).
 
@@ -1824,6 +2040,9 @@ def kitting_form(kitting):
     rows = []
     statuses = []
     is_wip = not kitting.locked
+    own_reservations = dict(kitting.kitting_reservations.values_list('item_id', 'qty')) if is_wip else {}
+    reserved_by_others = (_sum_by(_reserved_stock(project.id).exclude(document_id=kitting.pk), 'item_id')
+                          if is_wip else {})
     # `qty` черновика может быть пустым (Ф12e: рождение по клику не спрашивает ничего),
     # а состав у цели уже есть — проекция обязана это пережить. Раньше здесь падало
     # `Decimal * None` → 500 ровно на выборе НАШЕГО изделия (у покупного состава нет,
@@ -1866,13 +2085,19 @@ def kitting_form(kitting):
         remaining = max(ZERO, need - pierced)
         ghost = None
         if remaining > 0 and is_wip:
-            cov = _coverage(remaining, supply.available(component),
-                            supply.on_order(component))
+            others = reserved_by_others.get(component.id, ZERO)
+            available = supply.available(component) - others - pierced
+            cov = _coverage(remaining, available, supply.on_order(component))
+            candidates = _candidate_rows(lots_by_item.get(component.id, []), places)
+            if others:
+                # Резерв существует на уровне проекта, поэтому любой лот подходит
+                # только в пределах общего остатка, доступного этому черновику.
+                candidates = [{**row, 'live_qty': min(row['live_qty'], available)}
+                              for row in candidates if available > 0]
             ghost = {
                 'status': cov['status'], 'have': cov['have'],
                 'on_order': cov['on_order'], 'to_order': cov['to_order'],
-                'candidate_lots': _candidate_rows(lots_by_item.get(component.id, []),
-                                                  places),
+                'candidate_lots': candidates,
             }
             statuses.append(cov['status'])
         rows.append({
@@ -1884,6 +2109,8 @@ def kitting_form(kitting):
             'component_native': component.native, 'component_synced': component.synced,
             'component_locked': component.locked,
             'need': need, 'pierced': pierced, 'remaining': remaining,
+            'reserved': own_reservations.get(component.id, ZERO),
+            'reserved_by_others': reserved_by_others.get(component.id, ZERO),
             'real_lines': real_lines, 'ghost': ghost,
         })
     born_lots = [
@@ -1901,7 +2128,7 @@ def kitting_form(kitting):
         'uom': target.uom if target else '',
         'qty': kitting.qty, 'date': kitting.date,
         'worst_status': _worst_of(statuses),   # worst-of призрачных строк
-        'rows': rows,
+        'rows': rows, 'has_reservations': bool(own_reservations),
         'born_lots': born_lots,   # рождённые лоты-приборы (после закрытия)
         'requisitions': kitting_requisitions(kitting),   # волна 27: Требования в акт
         'total_cost': kitting_cost(kitting),   # волна 26: ★ «израсходовано на сумму»
@@ -1929,8 +2156,10 @@ def kitting_requisitions(kitting):
 # --------------------------------------------------------------------------- #
 #  Мутации формы (единый источник правил + пересборка проекции склада)
 # --------------------------------------------------------------------------- #
+@transaction.atomic
 def add_kitting_line(kitting, component, lot, qty, location=None, date=None):
     """Пайка: промоушн призрачной строки в реальную `KittingLine` + `-ISSUE`."""
+    _lock_stock_change(kitting)
     _require_unlocked(kitting)
     if lot.item_id != component.id:
         raise ValidationError('Лот не соответствует компоненту строки.')
@@ -1946,8 +2175,10 @@ def add_kitting_line(kitting, component, lot, qty, location=None, date=None):
     return line
 
 
+@transaction.atomic
 def update_kitting_line(line, qty):
     """Автосейв количества пайки (правка провизорной строки до замка)."""
+    _lock_stock_change(line.document)
     _require_unlocked(line.document)
     if qty is None or qty <= 0:
         raise ValidationError('Количество пайки должно быть положительным.')
@@ -1956,8 +2187,10 @@ def update_kitting_line(line, qty):
     rebuild_movements(line.lot)
 
 
+@transaction.atomic
 def remove_kitting_line(line):
     """Удалить пробитую строку (коррекция до замка) + пересобрать движения лота."""
+    _lock_stock_change(line.document)
     _require_unlocked(line.document)
     lot = line.lot
     line.delete()
@@ -1995,6 +2228,7 @@ def _sync_born_cost(doc):
                 cost=-values[line.id]).update(cost=-values[line.id])
 
 
+@transaction.atomic
 def lock_kitting(kitting):
     """Закрыть комплектацию: рождается лот-прибор (`+RECEIPT`), замок ставится.
 
@@ -2003,12 +2237,14 @@ def lock_kitting(kitting):
     двигали. Раньше комплектация была наполовину по правилу: лот ждал замка, а
     компоненты списывались сразу.
     """
+    _lock_stock_change(kitting)
     _require_unlocked(kitting)
     # Ф12e: комплектация рождается без прибора-цели — гейт здесь (своей дорогой
     # мимо `lock_document`, поэтому зовём явно).
     _require_header(kitting)
     if kitting.lots.exists():
         raise ValidationError('У комплектации уже есть рождённый лот-прибор.')
+    _protect_kitting_reservations(kitting, 1)
     # Стоимость прибора проставит `_sync_born_cost` — после того, как пайка
     # материализуется и её доли займут место в очереди расходов источников.
     models.Lot.objects.create(
@@ -2018,16 +2254,20 @@ def lock_kitting(kitting):
     kitting.locked = True
     kitting.save(update_fields=['locked'])
     rebuild_document_movements(kitting)     # лот-прибор + пайка компонентов
+    kitting.kitting_reservations.all().delete()
     return kitting.lots.first()
 
 
+@transaction.atomic
 def unlock_kitting(kitting):
     """Расфиксировать комплектацию: снять лот-прибор + отпустить пайку (Ф15).
 
     Guard: лот-прибор не должен быть потреблён/передан/отпочкован ниже.
     """
+    _lock_stock_change(kitting)
     if not kitting.locked:
         raise ValidationError('Расфиксировать можно только зафиксированную комплектацию.')
+    _protect_kitting_reservations(kitting, -1)
     for lot in kitting.lots.all():
         if _lot_consumed_downstream(lot):
             raise ValidationError(
@@ -2079,6 +2319,31 @@ def create_receipt(project, user, number='', date=None, contractor=None):
                        contractor=contractor)
 
 
+def _receipt_requisition_lines(receipt):
+    return models.StockLine.objects.filter(
+        lot__origin_id=receipt.pk, location__central=True, qty__lt=0,
+        document__kind=models.DocumentKind.REQUISITION)
+
+
+def _receipt_requisitions(receipt):
+    rows = (_receipt_requisition_lines(receipt)
+            .values('lot_id', 'document_id', 'document__code', 'document__number',
+                    'document__date', 'document__locked')
+            .annotate(qty=Sum('qty')).order_by('-document__date', '-document_id', 'lot_id'))
+    issued, documents = {}, {}
+    for row in rows:
+        ref = {
+            'id': row['document_id'], 'code': row['document__code'],
+            'number': row['document__number'], 'date': row['document__date'],
+            'locked': row['document__locked'],
+        }
+        if ref['locked']:
+            lot_id = row['lot_id']
+            issued[lot_id] = issued.get(lot_id, ZERO) - row['qty']
+        documents.setdefault(ref['id'], {**ref, 'lines': 0})['lines'] += 1
+    return issued, list(documents.values())
+
+
 def receipt_form(receipt):
     """Проекция формы прихода: шапка УПД + строки-лоты (каждая строка = Lot).
 
@@ -2089,6 +2354,8 @@ def receipt_form(receipt):
     lots = []
     total = ZERO
     receipt_lots = list(receipt.lots.select_related('item', 'item__category').order_by('id'))
+    issued, requisitions = _receipt_requisitions(receipt)
+    issued_lots = sum(lot.pk in issued and issued[lot.pk] >= lot.qty for lot in receipt_lots)
     live_by_lot = lots_live_qty(receipt_lots)
     consumed = _consumed_lot_ids(receipt_lots)
     by_order, matched = None, ZERO
@@ -2125,6 +2392,8 @@ def receipt_form(receipt):
         'project_id': receipt.project_id, 'project_code': receipt.project.code,
         'project_name': receipt.project.description,
         'purchase_id': receipt.purchase_id,   # связанный заказ (закрытие строк)
+        'can_create_requisition': bool(_receipt_requisition_amounts(receipt)),
+        'requisitions': requisitions, 'issued_lots': issued_lots,
         'locked': receipt.locked, 'total_cost': total,
         'vat': vat.wire(vat.summary(receipt, receipt_lots, 'cost')),
         # Волна 26: «по заказу на эти позиции» и расхождение УПД со счётом (`None` — не из
@@ -2140,6 +2409,7 @@ def add_receipt_lot(receipt, item, qty, cost=ZERO, lot_description='',
                     lot_code='', vat_data=None, vat_inferred=False):
     """Добавить строку УПД: рождается партия (`+RECEIPT`) в проекте прихода.
     `cost` — стоимость строки УПД целиком (волна 26), а не цена штуки."""
+    _lock_stock_change(receipt)
     _require_unlocked(receipt)
     if qty is None or qty <= 0:
         raise ValidationError('Количество прихода должно быть положительным.')
@@ -2221,6 +2491,7 @@ def update_receipt_lot(lot, qty=None, cost=None, lot_description=None,
     без стоимости сохраняет цену штуки только у строк с неизвестным НДС; у строк
     с известными налоговыми фактами сумма документа сохраняется.
     """
+    _lock_stock_change(lot.origin)
     _require_unlocked(lot.origin)
     fields = []
     if qty is not None:
@@ -2252,8 +2523,10 @@ def update_receipt_lot(lot, qty=None, cost=None, lot_description=None,
     return lot
 
 
+@transaction.atomic
 def remove_receipt_lot(lot):
     """Удалить строку УПД (до замка). Guard: лот не потреблён ниже."""
+    _lock_stock_change(lot.origin)
     _require_unlocked(lot.origin)
     if _lot_consumed_downstream(lot):
         raise ValidationError(
@@ -2266,7 +2539,6 @@ def lock_receipt(receipt):
     """Поставить замок «сверено со сканом» — форма прихода read-only, партии УПД
     ложатся на склад (Ф15). Ф15 заодно сняла рукописную копию `lock_document`:
     поставка ходит общей дорогой, как остальные пять ордеров."""
-    vat.check_totals(receipt, receipt.lots.all(), 'cost')
     return lock_document(receipt, receipt.lots,
                          'Нельзя сверить пустой приход — добавьте строку.')
 
@@ -3201,6 +3473,7 @@ def create_transfer(project, user, number='', date=None, contractor=None):
                        contractor=contractor)
 
 
+@transaction.atomic
 def add_transfer_line(transfer, lot, qty, display_name='', location=None):
     """Отгрузить партию заказчику: строка передачи (`−ISSUE` на лоте).
 
@@ -3208,6 +3481,7 @@ def add_transfer_line(transfer, lot, qty, display_name='', location=None):
     клампим по остатку: переотдать можно, лот уйдёт в минус (недостача информативна,
     в духе мутабельной ДНК).
     """
+    _lock_stock_change(transfer)
     _require_unlocked(transfer)
     if lot.project_id != transfer.project_id:
         raise ValidationError('Лот из другого проекта — передаём только своё.')
@@ -3220,8 +3494,10 @@ def add_transfer_line(transfer, lot, qty, display_name='', location=None):
     return line
 
 
+@transaction.atomic
 def update_transfer_line(line, qty=None, display_name=None):
     """Автосейв строки передачи (кол-во / отображаемое имя для накладной)."""
+    _lock_stock_change(line.document)
     _require_unlocked(line.document)
     fields = []
     if qty is not None:
@@ -3239,8 +3515,10 @@ def update_transfer_line(line, qty=None, display_name=None):
     return line
 
 
+@transaction.atomic
 def remove_transfer_line(line):
     """Убрать строку передачи (коррекция) — источник возвращает остаток."""
+    _lock_stock_change(line.document)
     _require_unlocked(line.document)
     lot = line.lot
     line.delete()
@@ -3355,6 +3633,7 @@ def create_writeoff(project, user, number='', date=None, reason=''):
                        reason=(reason or '').strip())
 
 
+@transaction.atomic
 def add_writeoff_line(writeoff, lot, qty, location=None):
     """Списать партию из проекта: строка списания (`−ISSUE` на лоте).
 
@@ -3362,6 +3641,7 @@ def add_writeoff_line(writeoff, lot, qty, location=None):
     остатку (как приход/передача): пересписать можно, лот уйдёт в минус — недостача
     информативнее нуля (мутабельная ДНК).
     """
+    _lock_stock_change(writeoff)
     _require_unlocked(writeoff)
     if lot.project_id != writeoff.project_id:
         raise ValidationError('Лот из другого проекта — списываем только своё.')
@@ -3373,8 +3653,10 @@ def add_writeoff_line(writeoff, lot, qty, location=None):
     return line
 
 
+@transaction.atomic
 def update_writeoff_line(line, qty):
     """Автосейв количества строки списания. Только черновик (замок)."""
+    _lock_stock_change(line.document)
     _require_unlocked(line.document)
     if qty is None or qty <= 0:
         raise ValidationError('Количество списания должно быть положительным.')
@@ -3384,8 +3666,10 @@ def update_writeoff_line(line, qty):
     return line
 
 
+@transaction.atomic
 def remove_writeoff_line(line):
     """Убрать строку списания (коррекция) — источник возвращает остаток."""
+    _lock_stock_change(line.document)
     _require_unlocked(line.document)
     lot = line.lot
     line.delete()
@@ -3457,6 +3741,7 @@ def create_reassignment(project, user, number='', date=None):
     return _born_order(models.Reassignment, project, user, number, date)
 
 
+@transaction.atomic
 def add_reassignment_line(reassignment, source_lot, qty, location=None):
     """Отпочкование: `−ISSUE` от источника + рождение лота-потомка у получателя.
 
@@ -3465,6 +3750,7 @@ def add_reassignment_line(reassignment, source_lot, qty, location=None):
     `predecessor` → источник (генеалогия/провенанс для kitting из остатков). Один
     источник = одна строка (пара строки↔потомок однозначна). Кол-во не клампим.
     """
+    _lock_stock_change(reassignment, source_lot.project_id)
     _require_unlocked(reassignment)
     if qty is None or qty <= 0:
         raise ValidationError('Количество перевода должно быть положительным.')
@@ -3486,9 +3772,11 @@ def add_reassignment_line(reassignment, source_lot, qty, location=None):
     return line
 
 
+@transaction.atomic
 def update_reassignment_line(line, qty):
     """Автосейв количества: правит и строку-источник (`−ISSUE`), и потомок (`+RECEIPT`).
     Только черновик (замок)."""
+    _lock_stock_change(line.document)
     _require_unlocked(line.document)
     if qty is None or qty <= 0:
         raise ValidationError('Количество перевода должно быть положительным.')
@@ -3505,11 +3793,13 @@ def update_reassignment_line(line, qty):
     return line
 
 
+@transaction.atomic
 def remove_reassignment_line(line):
     """Убрать строку перевода: снять потомок + вернуть остаток источнику.
 
     Guard: потомок не должен быть потреблён ниже (спаян/передан/списан из белого).
     """
+    _lock_stock_change(line.document)
     _require_unlocked(line.document)
     src = line.lot
     born = _reassignment_born_lot(line.document, src)
@@ -3600,6 +3890,7 @@ def _require_own_places(*locations):
         raise ValidationError(RELOCATION_OWN_ONLY)
 
 
+@transaction.atomic
 def add_relocation_line(relocation, lot, qty, from_location, to_location):
     """Ход перемещения: пара знаковых строк (`−q` на источнике, `+q` на приёмнике).
 
@@ -3609,6 +3900,7 @@ def add_relocation_line(relocation, lot, qty, from_location, to_location):
     минус — недостача информативнее нуля (мутабельная ДНК). Тотал лота сохранён
     (`−q+q=0`) — двигаем распределение, не остаток.
     """
+    _lock_stock_change(relocation)
     _require_unlocked(relocation)
     if lot.project_id != relocation.project_id:
         raise ValidationError('Лот из другого проекта — перемещаем только своё.')
@@ -3629,9 +3921,11 @@ def add_relocation_line(relocation, lot, qty, from_location, to_location):
     return src, dst
 
 
+@transaction.atomic
 def update_relocation_line(relocation, lot, qty=None, from_location=None,
                            to_location=None):
     """Автосейв хода перемещения (кол-во/места). Только черновик (замок)."""
+    _lock_stock_change(relocation)
     _require_unlocked(relocation)
     src, dst = _relocation_pair(relocation, lot)
     if src is None or dst is None:
@@ -3654,8 +3948,10 @@ def update_relocation_line(relocation, lot, qty=None, from_location=None,
     return src, dst
 
 
+@transaction.atomic
 def remove_relocation_line(relocation, lot):
     """Убрать ход перемещения (обе строки пары) + пересобрать движения лота."""
+    _lock_stock_change(relocation)
     _require_unlocked(relocation)
     relocation.lines.filter(lot=lot).delete()
     rebuild_movements(lot)
@@ -3924,6 +4220,36 @@ def create_requisition(project, user, number='', date=None):
     return _born_order(models.Requisition, project, user, number, date)
 
 
+def _receipt_requisition_amounts(receipt):
+    if not receipt.locked:
+        return {}
+    lot_ids = receipt.lots.values('pk')
+    central = _sum_by(models.StockMovement.objects.filter(
+        lot_id__in=lot_ids, location__central=True), 'lot_id')
+    drafts = _sum_by(_receipt_requisition_lines(receipt).filter(document__locked=False), 'lot_id')
+    return {pk: qty + drafts.get(pk, ZERO) for pk, qty in central.items()
+            if qty + drafts.get(pk, ZERO) > 0}
+
+
+@transaction.atomic
+def create_requisition_from_receipt(receipt, user):
+    """Черновик выдачи незапланированного остатка партий поставки с Центрального."""
+    _lock_stock_change(receipt)
+    if not receipt.locked:
+        raise ValidationError('Сначала зафиксируйте поставку.')
+    amounts = _receipt_requisition_amounts(receipt)
+    if not amounts:
+        raise ValidationError('У поставки нет остатка на Центральном вне черновиков Требований.')
+    requisition = create_requisition(receipt.project, user, number='б.н.')
+    if requisition.location_id is None:
+        raise ValidationError(REQUISITION_NEEDS_LOCATION)
+    central = central_location()
+    models.StockLine.objects.bulk_create(
+        line for lot_id, qty in sorted(amounts.items())
+        for line in _requisition_pair(requisition, lot_id, central, qty))
+    return requisition
+
+
 def requisition_source_lots(requisition):
     """Пикер требования: лоты ПРОЕКТА требования, лежащие на Центральном (остаток там
     > 0) — то, что пришло поставками и ждёт выдачи."""
@@ -3977,10 +4303,12 @@ def requisition_form(requisition):
     }
 
 
+@transaction.atomic
 def add_requisition_line(requisition, lot, qty):
     """Строка требования: пара `−q`@Центральный / `+q`@«Куда». Лот — проекта
     требования; один лот = одна строка. Кол-во не клампим (мутабельная ДНК): выдать
     больше, чем лежит, можно — Центральный уйдёт в минус, и это видно."""
+    _lock_stock_change(requisition)
     _require_unlocked(requisition)
     if lot.project_id != requisition.project_id:
         raise ValidationError('Лот из другого проекта — требование выдаёт лоты своего проекта.')
@@ -3990,15 +4318,22 @@ def add_requisition_line(requisition, lot, qty):
         raise ValidationError(REQUISITION_NEEDS_LOCATION)
     if requisition.lines.filter(lot=lot).exists():
         raise ValidationError('Этот лот уже в требовании — правьте существующую строку.')
-    models.StockLine.objects.create(document=requisition, lot=lot,
-                                    location=central_location(), qty=-qty)
-    models.StockLine.objects.create(document=requisition, lot=lot,
-                                    location=requisition.location, qty=qty)
+    models.StockLine.objects.bulk_create(
+        _requisition_pair(requisition, lot.pk, central_location(), qty))
     rebuild_movements(lot)
 
 
+def _requisition_pair(requisition, lot_id, central, qty):
+    return (
+        models.StockLine(document=requisition, lot_id=lot_id, location=central, qty=-qty),
+        models.StockLine(document=requisition, lot_id=lot_id, location_id=requisition.location_id, qty=qty),
+    )
+
+
+@transaction.atomic
 def update_requisition_line(requisition, lot, qty):
     """Автосейв количества строки требования (обе стороны пары). Только черновик."""
+    _lock_stock_change(requisition)
     _require_unlocked(requisition)
     if qty is None or qty <= 0:
         raise ValidationError('Количество требования должно быть положительным.')
@@ -4011,8 +4346,10 @@ def update_requisition_line(requisition, lot, qty):
     rebuild_movements(lot)
 
 
+@transaction.atomic
 def remove_requisition_line(requisition, lot):
     """Убрать строку требования (обе строки пары) + пересобрать движения лота."""
+    _lock_stock_change(requisition)
     _require_unlocked(requisition)
     requisition.lines.filter(lot=lot).delete()
     rebuild_movements(lot)
@@ -4482,6 +4819,7 @@ def _set_target_item(kitting, item):
     kitting.save(update_fields=fields)
 
 
+@transaction.atomic
 def update_document(doc, number=None, date=None, code=_UNSET, description=None,
                     user=_UNSET, project=_UNSET, contractor=_UNSET, reason=None,
                     location=_UNSET):
@@ -4503,6 +4841,7 @@ def update_document(doc, number=None, date=None, code=_UNSET, description=None,
     (`''` / `NULL`): в черновике можно передумать, обязательность стережёт фиксация
     (аудит-1, Б2б-4). Дата идёт мимо `_apply` — там `None` занят под «не передано».
     """
+    _lock_stock_change(doc, getattr(project, 'pk', None))
     _require_unlocked(doc)
     _set_author(doc, user)
     _set_project(doc, project)
@@ -4630,6 +4969,7 @@ def update_relocation(relocation, **kw):
     return update_document(relocation, **kw)
 
 
+@transaction.atomic
 def update_kitting(kitting, qty=None, date=None, code=_UNSET, description=None,
                    user=_UNSET, project=_UNSET, target_item=_UNSET, location=_UNSET):
     """Правка шапки комплектации (кол-во образцов / дата / код / описание / автор / проект / цель).
@@ -4638,7 +4978,14 @@ def update_kitting(kitting, qty=None, date=None, code=_UNSET, description=None,
     Кол-во образцов пересчитывает потребности BOM — правится, пока `wip`. `project`/
     `target_item` — якоря #A (Ф2k): меняются только у пустой комплектации.
     """
+    _lock_stock_change(kitting, getattr(project, 'pk', None))
     _require_unlocked(kitting)
+    reservations = kitting.kitting_reservations
+    changing_project = project is not _UNSET and getattr(project, 'pk', None) != kitting.project_id
+    changing_target = (target_item is not _UNSET
+                       and getattr(target_item, 'pk', None) != kitting.target_item_id)
+    if (changing_project or changing_target) and reservations.exists():
+        raise ValidationError('Снимите резерв перед сменой проекта или изделия.')
     _set_author(kitting, user)
     _set_project(kitting, project)
     _set_target_item(kitting, target_item)
@@ -4658,6 +5005,16 @@ def update_kitting(kitting, qty=None, date=None, code=_UNSET, description=None,
         fields.append('description')
     if fields:
         kitting.save(update_fields=fields)
+    if qty is not None and reservations.exists():
+        needs = _kitting_needs(kitting)
+        reservations.exclude(item_id__in=needs).delete()
+        trimmed = []
+        for reservation in reservations.all():
+            need = needs[reservation.item_id]
+            if reservation.qty > need:
+                reservation.qty = need
+                trimmed.append(reservation)
+        reservations.bulk_update(trimmed, ['qty'])
     return kitting
 
 
@@ -5902,6 +6259,7 @@ def create_inventory(project, user, number='', date=None):
     return _born_order(models.Inventory, project, user, number, date)
 
 
+@transaction.atomic
 def add_inventory_lot(inventory, item, qty, cost=None, lot_description='',
                       lot_code='', predecessor=None):
     """Добавить строку акта: рождается «найденная» партия (`+RECEIPT`) в его проекте.
@@ -5911,6 +6269,7 @@ def add_inventory_lot(inventory, item, qty, cost=None, lot_description='',
     `cost` — стоимость найденной партии; не задана — у потомка списанного это доля
     стоимости предшественника на найденное кол-во (волна 26), иначе ноль.
     """
+    _lock_stock_change(inventory)
     _require_unlocked(inventory)
     if qty is None or qty <= 0:
         raise ValidationError('Количество должно быть положительным.')
@@ -5927,11 +6286,13 @@ def add_inventory_lot(inventory, item, qty, cost=None, lot_description='',
     return lot
 
 
+@transaction.atomic
 def update_inventory_lot(lot, qty=None, cost=None, lot_description=None,
                          lot_code=None):
     """Автосейв строки акта (кол-во/стоимость/название/PN). Кол-во не клампим по
     расходу. Только черновик (замок). Правка количества без стоимости сохраняет цену
     штуки (стоимость масштабируется долей, волна 26)."""
+    _lock_stock_change(lot.origin)
     _require_unlocked(lot.origin)
     fields = []
     if qty is not None:
@@ -5960,8 +6321,10 @@ def update_inventory_lot(lot, qty=None, cost=None, lot_description=None,
     return lot
 
 
+@transaction.atomic
 def remove_inventory_lot(lot):
     """Удалить строку акта (коррекция). Guard: черновик + найденный лот не потреблён ниже."""
+    _lock_stock_change(lot.origin)
     _require_unlocked(lot.origin)
     if _lot_consumed_downstream(lot):
         raise ValidationError(

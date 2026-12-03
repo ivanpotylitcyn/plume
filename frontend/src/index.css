@@ -447,12 +447,8 @@ html.sash-drag, html.sash-drag * { cursor: col-resize !important; user-select: n
 .fs-tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px 8px;
   border-bottom: 1px solid var(--border); }
 .fs-tab { justify-content: flex-start; padding: 3px 10px; }
-/* Активный таб оформлен КАК КОМАНДА ШАПКИ ПОД КУРСОРОМ (§13.7): один язык подсветки
-   на весь продукт — своего вида у таба нет. */
-.fs-tab.on { background: var(--bg-hover); color: var(--fg); }
-/* Таб-приглашение (`FormTab.attention`): тон «ждём» держится и активным, и под курсором —
-   стоит ниже `.on`/`:hover` той же специфичности, поэтому перебивает их порядком. */
-.fs-tab.attn { color: var(--st-wip); }
+/* Выбранный таб и наведение выделяются фоном, подпись и глиф одного тона. */
+.fs-tab.on, .fs-tab:hover { background: var(--bg-hover); color: var(--fg-dim); }
 
 /* Теснота рабочей области (волна 25, Ф2): подписи команд шапки и табов уходят в
    `title`, остаётся глиф — тот же язык, что у команд в строке списка. Порог — по
@@ -670,7 +666,13 @@ table.grid :is(th, td).c-key:not([colspan]) {
 table.purchase-fan { --col-key: 300px; }
 /* В строках заказа коду компонента добавляем треть исходной ширины. */
 table.purchase-lines { --col-key: calc(200px * 4 / 3); }
-.fs-list[data-fit="5"] :is(table.purchase-fan, table.purchase-lines) { --col-key: var(--col-key-min); }
+/* Оставляем место номеру, дате, числу позиций и отступам панели. */
+table.receipt-requisitions {
+  --col-key: clamp(200px, calc(100cqi - var(--col-rn) - var(--col-no) - var(--col-date) - 128px), 400px);
+}
+.fs-list[data-fit="5"] :is(table.purchase-fan, table.purchase-lines, table.receipt-requisitions) {
+  --col-key: var(--col-key-min);
+}
 /* ДЛИННОЕ ИМЯ (`.c-name`) — идентичность, которую задаёт не Plume: имя файла (так назвал
    скан тот, кто сканировал счёт, 2026-10-21) и ярлык ордера в ленте партии («Счёт-фактура
    № 86325 от 22.09.2026», 2026-10-22). В 200px колонки кода оно не помещается, поэтому
@@ -951,6 +953,41 @@ table.grid td.num .ci.sg { margin-left: 6px; }
    таблицы охотно рвёт её по пробелу перед раскрывателем. Правило по роли (`:has`), а
    не утилита-класс на каждый такой `th`. */
 table.grid th:has(.col-filter) { white-space: nowrap; }
+.kit-controls { display: flex; align-items: center; gap: 16px;
+  padding: 5px 10px 8px; border-bottom: 1px solid var(--border); color: var(--fg-dim); }
+.kit-controls label { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 6px; }
+.kit-controls :is(.kit-target input, .kit-project .lot-sel) {
+  background: var(--bg); color: var(--fg); border: 1px solid var(--border-strong);
+  border-radius: 4px; padding: 2px 6px; font: inherit; }
+.kit-controls .kit-target input { width: 7ch; font-family: var(--font-mono); }
+.kit-controls .kit-project .lot-sel { width: 13ch; padding-right: 20px; pointer-events: auto; }
+.kit-controls .kit-project .dd-chev { display: block; }
+.kit-summary { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kit-summary > span + span { margin-inline-start: 16px; }
+.kit-controls .kit-create { flex: 0 0 auto; }
+.kit-controls .kit-create:disabled { cursor: default; }
+.kit-create-error { color: var(--st-order); padding: 4px 10px; }
+table.grid.kit-table {
+  --kit-col: clamp(60px, calc((100cqi - 212px) / 8), 100px);
+  min-width: calc(8 * var(--kit-col) + var(--col-rn) + 18px + 74px);
+  table-layout: fixed;
+}
+table.grid.kit-table :is(th, td).c-key:not([colspan]) { width: auto; min-width: 0; max-width: none; }
+table.grid.kit-table .gl { width: 18px; }
+table.grid.kit-table .num { width: var(--kit-col); }
+.kit-quantity { display: flex; justify-content: flex-end; align-items: baseline; }
+.kit-quantity .ci { flex: 0 0 13px; }
+.kit-quantity .ci[hidden] { display: inline-block; visibility: hidden; }
+.kit-number, .kit-uom { overflow: hidden; text-overflow: ellipsis; }
+.kit-uom { color: var(--fg-dim); }
+.kit-quantity .ci.sg-exact { color: var(--st-exact); }
+@container work (width < 820px) {
+  .kit-controls { gap: 8px; }
+  .kit-summary > span + span { margin-inline-start: 8px; }
+  table.kit-table :is(th, td):not(.rn, .gl) { padding-inline: 4px; }
+  table.grid.kit-table .num { padding-inline: 0 2px; }
+  table.grid.kit-table th.num { font-size: 12px; }
+}
 .col-filter .chev { background: none; border: none; padding: 0; cursor: pointer;
   font-size: 12px; line-height: 1; color: var(--fg-dim); }
 .col-filter .chev:hover { color: var(--fg-bright); }
@@ -1059,6 +1096,7 @@ table.grid th:has(.col-filter) { white-space: nowrap; }
 .stat.main .stat-val { font-size: 22px; }
 .stat-note { color: var(--fg-dim); font-size: 11px; }
 .stat-warn { flex-basis: 100%; color: var(--st-order); font-size: 12px; }
+.stat-warn.inline { flex-basis: auto; align-self: center; }
 .stat-warn .ci.sg { margin-right: 5px; }
 
 .empty { color: var(--fg-dim); padding: 40px 0; text-align: center; }

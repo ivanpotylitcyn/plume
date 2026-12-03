@@ -152,10 +152,15 @@ flowchart TD
   UPD --> W
 
   UPD -.->|"«Куда» = Центральный склад<br/>(в норме пуст — лот ждёт Требования)"| CS[("Центральный склад")]
-  CS -->|"Требование (Requisition):<br/>официальная выдача в наш кабинет"| W
+  CS --> RQ["Требование (Requisition):<br/>официальная выдача в наш кабинет"]
+  RQ --> W
   W[("Склад: остатки по<br/>партиям / местам / проекту")]
-  W --> KIT["Комплектация (Kitting) — инструмент сборки лота:<br/>WIP: копим строки по факту пайки (списание),<br/>closed: лот выпущен (плата / прибор + №)"]
-  KIT --> W
+  W --> KIT["Комплектация (Kitting):<br/>в черновике готовим расход по партиям и местам"]
+  UPD -.->|"создать черновик по остаткам поставки на Центральном"| RQ
+  KIT -->|"Фиксация: списание строк и рождение партии прибора"| W
+  KIT --> KRES["Резерв комплектации: компонент и количество<br/>Проект задан в комплектации"]
+  W --> KRES
+  KRES -.->|"уменьшает свободный остаток проекта"| KIT
   W --> REL["Перемещение (Relocation):<br/>онлайн-ход между нашими кабинетами (103 → 105)"]
   REL --> W
   W --> T["Передача заказчику<br/>(Transfer: прибор + серийник)"]
@@ -223,6 +228,8 @@ erDiagram
   PURCHASE |o--o{ STOCKDOCUMENT : "purchase (только receipt)"
   STOCKDOCUMENT ||--o{ LOT : "origin (рождение; receipt/kitting/inventory/reassignment — вид = kind)"
   STOCKDOCUMENT ||--o{ STOCKLINE : "расход/движение (kitting/transfer/writeoff/reassignment; пары ± у relocation/requisition — вид = kind)"
+  STOCKDOCUMENT ||--o{ KITTINGRESERVATION : "резерв расфиксированной комплектации (CASCADE)"
+  ITEM ||--o{ KITTINGRESERVATION : "компонент в резерве (PROTECT)"
 
   ITEM |o--o{ ATTACHMENT : "datasheet"
   STOCKDOCUMENT |o--o{ ATTACHMENT : "скан ордера (любой вид)"
@@ -413,6 +420,12 @@ erDiagram
     decimal qty "со знаком: − расход; «Перемещение» и «Требование» — пара −/+ между локациями"
     date date "дата пайки (nullable, комплектация)"
     string display_name "имя для накладной (nullable, передача)"
+  }
+  KITTINGRESERVATION {
+    int id PK
+    int document_id FK "StockDocument (kitting); пара document + item уникальна"
+    int item_id FK "компонент"
+    decimal qty "зарезервировано (CHECK qty > 0)"
   }
   ATTACHMENT {
     int id PK

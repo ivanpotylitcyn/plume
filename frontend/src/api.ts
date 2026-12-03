@@ -159,6 +159,7 @@ export interface ItemDetail {
   uom: string; temperature: string; native: boolean; synced: boolean; used: boolean; locked: boolean
   estimated_cost: number | null
   money: ItemMoney           // волна 26: блок «Деньги»
+  bom_stock: ItemBomStock | null
   bom: { id: number; component_id: number; component_code: string;
          component_description: string; component_uom: string;
          // `component_category` — код категории (null у изделия без неё): фильтр
@@ -180,6 +181,25 @@ export interface ItemDetail {
   movements: ItemMovement[]
   // 2026-10-20: где покупная позиция в плане и в заказах (у производимого — пусто).
   procurements: ItemProcurementRow[]; purchases: ItemPurchaseRow[]
+}
+interface BomStockQuantity {
+  free: number
+  reserved: number
+  kits: number
+  expected: number
+  in_progress: number
+}
+export interface ItemBomStock {
+  rows: Record<number, {
+    total: {
+      qty: number; kits: number
+      locations: { code: string; qty: number; reserved: number }[]
+      project_reserves: { code: string; qty: number }[]
+    }
+    projects: Partial<Record<number, BomStockQuantity>>
+  }>
+  total_kits: number | null
+  project_kits: Partial<Record<number, number>>
 }
 // Строка плана позиции с шапкой своей закупки: `qty` — сколько решили купить,
 // `ordered` — сколько из этого взяли ЗАФИКСИРОВАННЫЕ заказы.
@@ -270,6 +290,7 @@ export interface KittingFormRow {
   component_category: string | null      // класс компонента — фильтр колонки
   component_native: boolean; component_synced: boolean; component_locked: boolean
   need: number; pierced: number; remaining: number
+  reserved: number; reserved_by_others: number
   real_lines: RealLine[]; ghost: Ghost | null
 }
 export interface BornLot {
@@ -282,6 +303,7 @@ export interface KittingForm extends Authored, LocationHead {
   target_id: number | null; target_code: string; target_description: string; uom: string
   qty: number | null; date: string | null; worst_status: Status
   rows: KittingFormRow[]; born_lots: BornLot[]
+  has_reservations: boolean
   requisitions: RequisitionRef[]   // волна 27: Требования для акта
   total_cost: number           // волна 26: ★ израсходовано на сумму
 }
@@ -386,6 +408,9 @@ export interface ReceiptLot extends VatFacts {
   qty: number; live_qty: number; cost: number; unit_cost: number | null; lot_description: string
   lot_code: string; consumed: boolean
 }
+export interface ReceiptRequisitionRef extends RequisitionRef {
+  locked: boolean
+}
 export interface ReceiptForm extends Authored, LocationHead {
   vat: VatSummary
   id: number; number: string; date: string
@@ -394,6 +419,9 @@ export interface ReceiptForm extends Authored, LocationHead {
   contractor_mismatch: boolean   // Ф17: «кто привёз» ≠ «у кого купили» (флаг от движка)
   project_id: number; project_code: string; project_name: string
   purchase_id: number | null
+  can_create_requisition: boolean
+  requisitions: (ReceiptRequisitionRef & { lines: number })[]
+  issued_lots: number
   locked: boolean; total_cost: number; lots: ReceiptLot[]
   // Волна 26: сверка с заказом (null — не из заказа): по его счёту и расхождение УПД.
   by_order: number | null; order_gap: number | null
@@ -990,6 +1018,9 @@ export const api = {
   updateLine: (id: number, qty: number) =>
     send<KittingForm>('PATCH', `/api/kitting-lines/${id}/`, { qty }),
   deleteLine: (id: number) => send<KittingForm>('DELETE', `/api/kitting-lines/${id}/`),
+  setKittingReservation: (id: number, release: boolean, componentId?: number) =>
+    send<KittingForm>(release ? 'DELETE' : 'POST',
+      `/api/kittings/${id}/reservations/${componentId === undefined ? '' : `${componentId}/`}`),
   lockKitting: (id: number) => send<KittingForm>('POST', `/api/kittings/${id}/lock/`),
   unlockKitting: (id: number) => send<KittingForm>('POST', `/api/kittings/${id}/unlock/`),
   deleteKitting: (id: number) => send<void>('DELETE', `/api/kittings/${id}/`),

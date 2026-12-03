@@ -34,11 +34,11 @@ export interface FormTab {
   key: string
   label: string
   icon: string              // codicon-класс без префикса `ci-`
+  glyphAlert?: { tone: 'warning' | 'error'; message: string }
   content: ReactNode
-  // Таб-приглашение (2026-10-20): подпись и глиф горят оранжевым, пока в табе не хватает
-  // того, что форма ждёт (у заказа — файла-подтверждения). Смысл решает форма, знак — здесь.
-  attention?: boolean
 }
+
+const TAB_GLYPH_TONE = { warning: 'sg-wip', error: 'sg-order' }
 
 export function FormShell({ id, code, noCode, entity, fields, meta, extra, tabs, error, locked,
   ...cmd }:
@@ -119,10 +119,11 @@ export function FormShell({ id, code, noCode, entity, fields, meta, extra, tabs,
         <div className="panel fs-body">
           <div className="fs-tabs">
             {tabs.map((t, i) => (
-              <button key={t.key} className={'fh-ctl fs-tab' + (t === active ? ' on' : '')
-                + (t.attention ? ' attn' : '')}
-                title={t.label} onClick={() => setTab(i)}>
-                <span className={'ci ci-' + t.icon} />
+              <button key={t.key} className={'fh-ctl fs-tab' + (t === active ? ' on' : '')}
+                title={t.glyphAlert ? `${t.label} · ${t.glyphAlert.message}` : t.label}
+                onClick={() => setTab(i)}>
+                <span className={`ci ci-${t.icon}${t.glyphAlert
+                  ? ' ' + TAB_GLYPH_TONE[t.glyphAlert.tone] : ''}`} aria-hidden="true" />
                 <span className="lbl">{t.label}</span>
               </button>
             ))}

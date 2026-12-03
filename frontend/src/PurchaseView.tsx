@@ -208,12 +208,7 @@ export function PurchaseView({ purchaseId, items, procurements, isNew, openItem,
               ))}
             </tbody>
           </table> },
-    // Пустой таб «Файлы» зовёт оранжевым (2026-10-20) — только у ЗАФИКСИРОВАННОГО заказа,
-    // как и печать в списке (`PurchaseGlyph`): обязательство есть, а подтверждения из
-    // оффлайна (счёт, договор с ценами) нет. У черновика звать рано — таб обычный.
-    // Пока список грузится (`null`), не зовём.
     { key: 'files', label: 'Файлы', icon: 'files',
-      attention: c.locked && att.rows?.length === 0,
       content: <AttachmentList att={att} locked={locked} /> },
   ]
 

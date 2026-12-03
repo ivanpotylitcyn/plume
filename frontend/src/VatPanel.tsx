@@ -80,19 +80,32 @@ function RowTerms({ row, busy, patch }: {
   </>
 }
 
-export function VatStats({ value }: { value: VatSummary }) {
+export function hasVatGap(value: VatSummary) {
+  return (value.total_gap !== null && Number(value.total_gap) !== 0)
+    || (value.vat_gap !== null && Number(value.vat_gap) !== 0)
+}
+
+export function VatStats({ value, inlineWarnings = false }: {
+  value: VatSummary; inlineWarnings?: boolean
+}) {
+  const missing = `Строк с неуказанным НДС — ${value.unknown_rows}. Налоговые итоги неполны.`
+  const difference = `Расхождение с документом — итог ${amount(value.total_gap)}, НДС ${amount(value.vat_gap)}`
+  const warnings = <>
+    {value.unknown_rows > 0 && <StatWarn inline={inlineWarnings} title={inlineWarnings ? missing : undefined}>
+      {inlineWarnings ? `НДС не указан (${value.unknown_rows})` : missing}
+    </StatWarn>}
+    {hasVatGap(value) &&
+      <StatWarn inline={inlineWarnings} title={inlineWarnings ? difference : undefined}>
+        {inlineWarnings ? 'Расхождение с документом' : difference}
+      </StatWarn>}
+  </>
   return <>
     <StatGroup>
       <Stat label="без НДС" value={amount(value.net_amount)} />
       <Stat label="НДС" value={amount(value.vat_amount)} />
+      {inlineWarnings && warnings}
     </StatGroup>
-    {value.unknown_rows > 0 && <StatWarn>
-      НДС не указан у {value.unknown_rows} строк — налоговые итоги неполны
-    </StatWarn>}
-    {((value.total_gap !== null && Number(value.total_gap) !== 0)
-      || (value.vat_gap !== null && Number(value.vat_gap) !== 0)) && <StatWarn>
-      Расхождение с документом: итог {amount(value.total_gap)}, НДС {amount(value.vat_gap)}
-    </StatWarn>}
+    {!inlineWarnings && warnings}
   </>
 }
 

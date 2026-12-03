@@ -8,10 +8,10 @@
 // «Название из УПД»): пользователь видит, что куда переписывать. Описание изделия — в
 // подсказке к коду. Просмотр чист (§7): текст вместо погашенных полей, колонка команд
 // строки — только в правке, как у заказа.
-import { decimalInput, VatAmount, VatPanel, VatStats } from './VatPanel'
+import { decimalInput, hasVatGap, VatAmount, VatPanel, VatStats } from './VatPanel'
 import { type KeyboardEvent, useEffect, useState } from 'react'
 import { api, type CounterpartyRow, type ItemRow, type ProjectPurchaseRow,
-  type ReceiptForm, type ReceiptLot } from './api'
+  type ReceiptForm, type ReceiptLot, type ReceiptRequisitionRef } from './api'
 import { CommitInput } from './CommitInput'
 import { num, money, count, sumByUom, CounterpartyRef, LotGlyph,
   MismatchGlyph, gapMoney, perUnitTitle, rowNumbers } from './status'
@@ -19,23 +19,27 @@ import { AttachmentList, useAttachments } from './AttachmentPanel'
 import { LocationField, OrderFields, useOrderForm } from './FormHeader'
 import { FormShell, type FormTab } from './FormShell'
 import { MoneyBlock, Stat, StatGroup } from './StatPanel'
-import { Field } from './FormField'
+import { Field, viewDate } from './FormField'
 import { CounterpartyPicker, ItemPicker, PurchasePicker } from './Picker'
 import { useCategoryFilter } from './ColumnFilter'
 import { EntityLink, LotLink } from './EntityLink'
 
 export function ReceiptView({ receiptId, items, isNew, openItem, openPurchase, openProject,
-  openCounterparty, openLot, openLocation, onChanged, onDeleted }: {
+  openCounterparty, openLot, openLocation, openRequisition, createRequisition, onChanged, onDeleted }: {
   receiptId: number; items: ItemRow[]; isNew: boolean
   openItem: (id: number) => void; openPurchase: (id: number) => void
   openProject: (id: number) => void; openCounterparty: (id: number) => void
   openLot: (id: number) => void; openLocation: (id: number) => void
+  openRequisition: (id: number) => void
+  createRequisition: (id: number) => Promise<void>
   onChanged: () => void; onDeleted: () => void
 }) {
   const [purchases, setPurchases] = useState<ProjectPurchaseRow[]>([])
   // Ф12e: поставщик задавался ТОЛЬКО в форме создания и в шапке не жил — после её
   // сноса поставку было бы нечем укомплектовать до фиксации.
   const [suppliers, setSuppliers] = useState<CounterpartyRow[]>([])
+  const [creating, setCreating] = useState(false)
+  const [createError, setCreateError] = useState<{ id: number; message: string } | null>(null)
   const reloadSuppliers = () => api.counterparties().then(setSuppliers)
   useEffect(() => { reloadSuppliers() }, [])
   const { c, err, busy, unlocked, toggle, run, del } = useOrderForm(
@@ -56,6 +60,13 @@ export function ReceiptView({ receiptId, items, isNew, openItem, openPurchase, o
 
   const fixed = c.locked                 // фиксация (проведена/сверена) — read-only
   const locked = fixed || !unlocked        // + личный замок формы
+  const create = () => {
+    setCreating(true)
+    setCreateError(null)
+    createRequisition(c.id).catch(e => setCreateError({
+      id: c.id, message: e instanceof Error ? e.message : String(e),
+    })).finally(() => setCreating(false))
+  }
   // Имя заказа для ссылки под замком: заказ известен формой по id, идентичность
   // берём из списка заказов проекта (он же кормит пикер).
   const purchaseLabel = purchases.find(p => p.id === c.purchase_id)?.code
@@ -91,17 +102,44 @@ export function ReceiptView({ receiptId, items, isNew, openItem, openPurchase, o
         {c.lots.length === 0 && locked &&
           <div className="tab-empty">Поставка пуста.</div>}
       </> },
-    { key: 'vat', label: 'НДС', icon: 'symbol-operator', content: <VatPanel
-      value={c.vat} rows={c.lots} locked={locked} busy={busy}
-      patch={vat => run(api.updateReceipt(c.id, { vat }))}
-      patchRow={(id, vat) => run(api.updateReceiptLot(id, { vat }))} /> },
+    { key: 'vat', label: 'НДС', icon: 'symbol-operator',
+      glyphAlert: hasVatGap(c.vat)
+        ? { tone: 'error', message: 'Суммы расходятся с УПД' }
+        : fixed && c.vat.unknown_rows > 0
+          ? { tone: 'warning', message: 'НДС указан не у всех строк' } : undefined,
+      content: <VatPanel value={c.vat} rows={c.lots} locked={locked} busy={busy}
+        patch={vat => run(api.updateReceipt(c.id, { vat }))}
+        patchRow={(id, vat) => run(api.updateReceiptLot(id, { vat }))} /> },
+    { key: 'requisitions', label: 'Требования', icon: 'arrow-circle-down',
+      glyphAlert: fixed && c.issued_lots < c.lots.length
+        ? { tone: 'warning', message: 'Не все партии полностью выданы по зафиксированным требованиям' }
+        : undefined,
+      content: c.requisitions.length === 0
+          ? <div className="tab-empty">Нет требований по партиям этой поставки.</div>
+          : <table className="grid receipt-requisitions">
+              <thead><tr>
+                <th className="rn">№</th><th className="c-key">Требование</th>
+                <th className="c-no">Номер</th><th className="c-date">Дата</th>
+                <th className="num" title="Сколько позиций этой поставки вошло в требование">Позиций</th>
+              </tr></thead>
+              <tbody>{c.requisitions.map((req, i) => <tr key={req.id} className="row">
+                <td className="rn">{i + 1}</td>
+                <td className="c-key"><RequisitionLink req={req} open={openRequisition} /></td>
+                <td className="c-no">{req.number || '—'}</td>
+                <td className="c-date">{req.date ? viewDate(req.date) : '—'}</td>
+                <td className="num">{req.lines}</td>
+              </tr>)}</tbody>
+            </table> },
     { key: 'files', label: 'Файлы', icon: 'files',
+      glyphAlert: fixed && att.rows?.length === 0
+        ? { tone: 'warning', message: 'К поставке не приложены файлы' } : undefined,
       content: <AttachmentList att={att} locked={locked} /> },
   ]
 
   return (
     <FormShell
-      id={c.id} code={c.code ?? ''} entity="поставку" locked={locked} error={err}
+      id={c.id} code={c.code ?? ''} entity="поставку" locked={locked}
+      error={err ?? (createError?.id === c.id ? createError.message : null)}
       // Мета (§13.6): счёт по табам + то, чего в табах нет. Итог поставки — не одно
       // число: физически это «сколько чего приехало», а единицы у строк разные, и
       // складывать штуки с метрами нельзя. Поэтому кол-во сворачивается ПО ЕДИНИЦАМ
@@ -109,6 +147,7 @@ export function ReceiptView({ receiptId, items, isNew, openItem, openPurchase, o
       meta={<>
         {count(c.lots.length, 'позиция', 'позиции', 'позиций')}
         {sumByUom(c.lots).map(([uom, qty]) => <span key={uom}> · {num(qty)} {uom}</span>)}
+        {' · '}{count(c.requisitions.length, 'требование', 'требования', 'требований')}
         {' · '}{count(att.rows?.length ?? 0, 'файл', 'файла', 'файлов')}
       </>}
       unlocked={unlocked} onToggleLock={toggle}
@@ -118,8 +157,15 @@ export function ReceiptView({ receiptId, items, isNew, openItem, openPurchase, o
       onUnfix={() => run(api.unlockReceipt(c.id))}
       fixation={`receipts/${c.id}`}
       onDelete={del}
-      actions={[{ onClick: att.pick, label: 'Загрузить', icon: 'ci-new-file',
-        title: 'Загрузить файл (скан УПД) — появится в табе «Файлы»', disabled: att.busy }]}
+      actions={[
+        ...(c.can_create_requisition ? [{
+          onClick: create, label: 'Создать требование', icon: 'ci-arrow-circle-down',
+          title: 'Создать черновик Требования на остатки поставки на Центральном складе',
+          disabled: busy || creating,
+        }] : []),
+        { onClick: att.pick, label: 'Загрузить', icon: 'ci-new-file',
+          title: 'Загрузить файл (скан УПД) — появится в табе «Файлы»', disabled: att.busy },
+      ]}
       // Ф17: последняя рукописная шапка в проекте переехала на общий `OrderFields`
       // (кастомных шапок не осталось). Якори вида — в слот `anchors` сразу за Проектом:
       // Проект → Заказ → Поставщик, затем № поставки, Дата, Автор (§13.4a).
@@ -170,16 +216,33 @@ export function ReceiptView({ receiptId, items, isNew, openItem, openPurchase, o
       // (тем же правилом доли, что родило партии) — расхождение видно сразу.
       extra={<MoneyBlock label="поставка с НДС" value={c.total_cost}
         title="Сумма стоимостей строк УПД (факт)">
-        <VatStats value={c.vat} />
+        <VatStats value={c.vat} inlineWarnings />
         {c.by_order !== null && <StatGroup>
           <Stat label="по заказу" value={money(c.by_order)}
-            title="Что эти позиции стоят по счёту заказа (доля цены строки)" />
+            title="Стоимость количества из этой Поставки по ценам связанных строк Заказа" />
           <Stat label="расхождение" value={gapMoney(c.order_gap ?? 0)}
-            title="УПД против счёта по тем же позициям; не ноль — проверьте документы" />
+            title="Стоимость сопоставленных позиций по УПД минус их стоимость по Заказу" />
+        </StatGroup>}
+        {c.lots.length > 0 && <StatGroup aside>
+          <Stat label="Закрыто требованиями" value={`${c.issued_lots} из ${c.lots.length}`}
+            title="Партии, полностью выданные по зафиксированным требованиям" />
         </StatGroup>}
       </MoneyBlock>}
       tabs={tabs}
     />
+  )
+}
+
+function RequisitionLink({ req, open }: {
+  req: ReceiptRequisitionRef; open: (id: number) => void
+}) {
+  const status = req.locked ? 'Требование зафиксировано' : 'Требование расфиксировано'
+  return (
+    <EntityLink kind="requisition" id={req.id} open={open} className="link tree-cell"
+      title={[req.code, status, req.number].filter(Boolean).join(' · ')}>
+      <span className={`ci sg ci-arrow-circle-down ${req.locked ? 'sg-ok' : 'sg-wip'}`} aria-hidden="true" />
+      <span className="cell-ellip">{req.code || req.number || `Требование #${req.id}`}</span>
+    </EntityLink>
   )
 }
 

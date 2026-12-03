@@ -71,6 +71,7 @@ export function MoneyBlock({ label, value, title, note, children }: {
 // Предупреждение под статами (во всю ширину панели): «план неполон», «данных не хватает».
 // Глиф — codicon `warning` (2026-10-19: текстовый ▲ был «не из того набора»); рисует его
 // сам компонент, вызывающий передаёт только текст. Цвет — от `.stat-warn`.
-export function StatWarn({ title, children }: { title?: string; children: ReactNode }) {
-  return <div className="stat-warn" title={title}><span className="ci sg ci-warning" />{children}</div>
+export function StatWarn({ title, inline, children }: { title?: string; inline?: boolean; children: ReactNode }) {
+  return <div className={'stat-warn' + (inline ? ' inline' : '')} title={title}>
+    <span className="ci sg ci-warning" />{children}</div>
 }

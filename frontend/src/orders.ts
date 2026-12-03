@@ -27,7 +27,7 @@ export const ORDER_LABEL =
 export const ORDER_ICON: Record<OrderKind, string> = {
   receipt: 'package',
   requisition: 'arrow-circle-down',
-  kitting: 'pass',
+  kitting: 'checklist',
   transfer: 'send',
   reassignment: 'arrow-swap',
   writeoff: 'zoom-out',

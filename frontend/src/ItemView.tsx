@@ -1,14 +1,14 @@
 // Витрина волны 1: экран изделия = панель свойств + окружение из связей.
 // Партии на складе (по проектам, с живым остатком), where-used, состав.
-// Волна 19 (Ф12a): форма по канону §13 — табы Состав · Применение · Склад ·
-// Движения · Файлы. «Движения» пришли на смену узкому «Отгружено»: вся лента
+// Форма по канону §13. «Движения» пришли на смену узкому «Отгружено»: вся лента
 // ордеров, коснувшихся изделия (рождение партий + расходы), `engine.item_movements`.
-import { Fragment, useEffect, useMemo, useState } from 'react'
-import { api, type ItemDetail, type ItemMoney, type ItemRow, type Category, type RollupResult } from './api'
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { api, type ItemBomStock, type ItemDetail, type ItemMoney, type ItemRow, type Category,
+  type ProjectRow, type RollupResult } from './api'
 import { Chevron, Cost, num, money, moneyCol, count, CounterpartyRef, ItemGlyph, LotGlyph,
   ProcurementGlyph, PurchaseGlyph, StatusGlyph, paretoCostColumn, paretoKeys, rowNumbers,
   moneyField, parseMoney, visibleTree } from './status'
-import { ORDER_LABEL, type OrderKind } from './orders'
+import { ORDER_ICON, ORDER_LABEL, type OrderKind } from './orders'
 import { useFormLock } from './FormHeader'
 import { FormShell, type FormTab } from './FormShell'
 import { ItemPicker } from './Picker'
@@ -17,14 +17,15 @@ import { CommitInput } from './CommitInput'
 import { Field, TextField, viewDate } from './FormField'
 import { Stat, StatGroup, StatPanel, StatWarn } from './StatPanel'
 import { Dropdown } from './Dropdown'
-import { useCategoryFilter } from './ColumnFilter'
+import { ColumnFilter, useCategoryFilter } from './ColumnFilter'
 import { EntityLink, LotLink } from './EntityLink'
 import { ask } from './dialog'
 
-export function ItemView({ itemId, items, isNew, openItem, openOrder, openProcurement,
+export function ItemView({ itemId, items, projects, isNew, openItem, openOrder, createKitting, openProcurement,
   openPurchase, openProject, openCounterparty, openLot, onChanged, onDeleted }:
-  { itemId: number; items: ItemRow[]; isNew: boolean; openItem: (id: number) => void
+  { itemId: number; items: ItemRow[]; projects: ProjectRow[]; isNew: boolean; openItem: (id: number) => void
     openOrder: (kind: OrderKind, id: number) => void   // лента движений кликабельна (§8)
+    createKitting: (body: { target_item_id: number; project_id: number; qty: number }) => Promise<void>
     openProcurement: (id: number) => void; openPurchase: (id: number) => void
     openProject: (id: number) => void
     openCounterparty: (id: number) => void
@@ -35,6 +36,11 @@ export function ItemView({ itemId, items, isNew, openItem, openOrder, openProcur
   const [err, setErr] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [rollup, setRollup] = useState<RollupResult | null>(null)
+  const [stockProjectId, setStockProjectId] = useState<number | null>(null)
+  const [kitTarget, setKitTarget] = useState('1')
+  const [creatingKit, setCreatingKit] = useState(false)
+  const kitCreateInFlight = useRef(false)
+  const [kitError, setKitError] = useState<{ itemId: number; message: string } | null>(null)
   const { unlocked, toggle } = useFormLock(itemId, isNew)   // §5: существующее — в просмотре
   const att = useAttachments('item', itemId)   // загрузка — команда шапки (§13.8)
   // Фильтр состава по категории компонента — общий движок (2026-08-10): «покажи только
@@ -84,6 +90,23 @@ export function ItemView({ itemId, items, isNew, openItem, openOrder, openProcur
 
   // Состав правим у производимых (или если он уже задан) — у покупных BOM нет.
   const composable = d.native || d.bom.length > 0
+  const bomStock = d.bom_stock
+  const stockProject = projects.find(p => p.id === stockProjectId)
+    ?? projects.find(p => p.kind === 'external' && !p.locked && bomStock?.project_kits[p.id] !== undefined)
+    ?? projects.find(p => p.kind === 'external' && !p.locked)
+    ?? projects[0]
+  const createKit = (projectId: number, qty: number) => {
+    if (kitCreateInFlight.current) return
+    kitCreateInFlight.current = true
+    setCreatingKit(true)
+    setKitError(null)
+    createKitting({ target_item_id: d.id, project_id: projectId, qty })
+      .catch(e => setKitError({ itemId: d.id, message: e instanceof Error ? e.message : String(e) }))
+      .finally(() => {
+        kitCreateInFlight.current = false
+        setCreatingKit(false)
+      })
+  }
 
   // Фиксация (волна 17) — ровно как у StockDocument (см. ReceiptView): `d.locked` =
   // изделие зафиксировано (форма read-only, бэк гейтит мутации), чип вместо замка.
@@ -100,11 +123,8 @@ export function ItemView({ itemId, items, isNew, openItem, openOrder, openProcur
   const priceLocked = !unlocked || (fixed && d.native)
   const formLocked = metaLocked && priceLocked
 
-  // Табы (§13.7): порядок — от сути изделия к его следам на складе. Глифы взяты у
-  // РЕЖИМОВ навигации (§2): состав = `chip` (Компоненты), применение = `rocket`
-  // (Изделия), склад = `layers` (Склад, волна 27), отгружено = `notebook` (Ордера) — одна
-  // сущность носит один знак, где бы ни встретилась. Счётчиков в табах нет: числа
-  // ушли в мету. «Состав» появляется только там, где состав вообще бывает.
+  // Табы (§13.7): порядок — от сути изделия к его следам на складе. Глифы
+  // повторяют знаки режимов навигации и ордера «Комплектация». Счётчики — в мете.
   const tabs: FormTab[] = []
   if (composable) tabs.push({
     key: 'bom', label: 'Состав', icon: 'chip',
@@ -228,8 +248,17 @@ export function ItemView({ itemId, items, isNew, openItem, openOrder, openProcur
           </table>,
     })
   }
+  if (bomStock) tabs.push({
+    key: 'bom-stock', label: ORDER_LABEL.kitting, icon: ORDER_ICON.kitting,
+    content: <BomStockTable key={d.id} stock={bomStock} lines={bomFilter.shown}
+      allLines={d.bom} no={b => bomNo.get(b)} categoryFilter={bomFilter.head} project={stockProject}
+      targetInput={kitTarget} onTargetInput={setKitTarget}
+      onCreate={d.native ? createKit : undefined} creating={creatingKit}
+      createError={kitError?.itemId === d.id ? kitError.message : undefined}
+      projects={projects} onProjectPick={setStockProjectId} openItem={openItem} />,
+  })
   tabs.push({
-    key: 'lots', label: 'Склад', icon: 'layers',
+    key: 'lots', label: composable ? 'Партии' : 'Склад', icon: composable ? 'package' : 'layers',
     content: d.lots.length === 0
       ? <div className="tab-empty">Нет партий</div>
       // Глиф партии (Ф12c): форма = откуда родилась, цвет = живость остатка. Текстовый
@@ -353,8 +382,10 @@ export function ItemView({ itemId, items, isNew, openItem, openOrder, openProcur
         options: [
           { label: 'Только состав', icon: 'chip', href: api.itemXlsxUrl(d.id, 'bom'),
             title: 'Один лист «Состав» — прямые компоненты, один уровень' },
-          { label: 'Все вкладки', icon: 'table', href: api.itemXlsxUrl(d.id, 'all'),
-            title: 'Листы по вкладкам формы, кроме «Файлов»' },
+          { label: composable ? 'Полная выгрузка' : 'Все вкладки', icon: 'table',
+            href: api.itemXlsxUrl(d.id, 'all'),
+            title: composable ? 'Состав, применение, партии и движения'
+              : 'Листы по вкладкам формы, кроме «Файлов»' },
         ],
       }}
       actions={[
@@ -404,9 +435,161 @@ export function ItemView({ itemId, items, isNew, openItem, openOrder, openProcur
           validate={v => { const price = parseMoney(v); return price === null || (Number.isFinite(price) && price >= 0) }}
           onCommit={v => run(api.updateItem(d.id, { estimated_cost: parseMoney(v) }))} />
       </>}
-      extra={<ItemMoneyBlock m={d.money} />}
+      extra={<ItemMoneyBlock m={d.money} stock={bomStock} project={stockProject} />}
       tabs={tabs}
     />
+  )
+}
+
+const KIT_BALANCE_FILTER: [string, string][] = [
+  ['', 'Любой баланс'], ['order', 'Недобор'], ['exact', 'Ровно в ноль'], ['ok', 'Есть запас'],
+]
+const KIT_STATUS_FILTER: [string, string][] = [
+  ['', 'Все статусы'], ['stock', 'Хватает на складе'], ['expected', 'Ожидаем поставку'],
+  ['in_progress', 'В комплектации'], ['shortage', 'Дефицит'],
+]
+
+function BomStockTable({ stock, lines, allLines, no, categoryFilter, project, projects, onProjectPick,
+  targetInput, onTargetInput, onCreate, creating, createError, openItem }: {
+  stock: ItemBomStock; lines: ItemDetail['bom']; no: (line: ItemDetail['bom'][number]) => number | undefined
+  allLines: ItemDetail['bom']; targetInput: string; onTargetInput: (s: string) => void
+  onCreate?: (projectId: number, qty: number) => void; creating: boolean; createError?: string
+  categoryFilter: ReactNode; project?: ProjectRow; projects: ProjectRow[]
+  onProjectPick: (id: number) => void; openItem: (id: number) => void
+}) {
+  const [balanceFilter, setBalanceFilter] = useState('')
+  const [statusFilter, setStatusFilter] = useState('')
+  if (stock.total_kits === null) return <div className="tab-empty">Состав пуст.</div>
+  const target = Number(targetInput)
+  const validTarget = Number.isSafeInteger(target) && target > 0
+  const maxKittingQty = 9_999_999_999 // 10 целых разрядов в поле StockDocument.qty
+  const capacity = project ? stock.project_kits[project.id] ?? 0 : null
+  const canCheck = capacity !== null && validTarget
+  const shortageCount = canCheck && project ? allLines.filter(line =>
+    (stock.rows[line.id].projects[project.id]?.kits ?? 0) < target).length : 0
+  const localSummary = `Хватит на ${capacity === null ? '—' : num(capacity)}`
+  const totalSummary = `По всем складам на ${num(stock.total_kits)}`
+  const readiness = !validTarget ? 'Укажите целое количество больше нуля' : !canCheck ? ''
+    : shortageCount ? count(shortageCount, 'позиция', 'позиции', 'позиций') + ' с дефицитом' : 'Готовы к сборке'
+  const shown = lines.map(line => {
+    const row = stock.rows[line.id]
+    const local = project ? row.projects[project.id] : undefined
+    const free = local?.free ?? 0
+    const needed = validTarget ? Number((line.qty * target).toFixed(4)) : null
+    const balance = needed !== null && project ? Number((free - needed).toFixed(4)) : null
+    const balanceTone = balance === null ? 'none' : balance < 0 ? 'order' : balance === 0 ? 'exact' : 'ok'
+    const status = kitRowStatus(local?.expected ?? 0, local?.in_progress ?? 0, free, balance, line.component_uom)
+    return { line, row, free, reserved: local?.reserved ?? 0, needed, balance, balanceTone, status } as const
+  }).filter(row => (!canCheck || !balanceFilter || row.balanceTone === balanceFilter) &&
+    (!project || !statusFilter || row.status.key === statusFilter))
+  return (
+    <>
+      <div className="kit-controls">
+        <label className="kit-project">Проект <Dropdown options={projects.map(p => ({ value: p.id, label: p.code }))}
+          value={project?.id ?? ''} disabled={projects.length === 0} placeholder="Проект"
+          onPick={id => onProjectPick(Number(id))} /></label>
+        <label className="kit-target">Собрать <input type="text" inputMode="numeric" value={targetInput}
+          aria-invalid={targetInput !== '' && !validTarget} onChange={e => {
+            const value = e.target.value
+            if (/^\d*$/.test(value)) onTargetInput(value)
+          }} /></label>
+        <div className="kit-summary" title={[localSummary, totalSummary, readiness].filter(Boolean).join(' · ')}>
+          <span className={capacity === null ? undefined : capacity > 0 ? 'g-available' : 'g-to_order'}>
+            {localSummary}
+          </span>
+          <span>{totalSummary}</span>
+          {readiness && <span className={!canCheck ? undefined : shortageCount ? 'g-to_order' : 'g-available'}>
+            {readiness}
+          </span>}
+        </div>
+        {onCreate && <button type="button" className="fh-ctl kit-create"
+          disabled={creating || !project || !validTarget || target > maxKittingQty}
+          title={target > maxKittingQty ? `Максимум для одного ордера — ${num(maxKittingQty)}` : 'Создать черновик комплектации'}
+          onClick={() => { if (project) onCreate(project.id, target) }}>
+          <span className="lbl">{creating ? 'Создаём…' : 'Создать комплектацию'}</span>
+          <span className={`ci ci-${ORDER_ICON.kitting}`} aria-hidden="true" />
+        </button>}
+      </div>
+      {createError && <div className="kit-create-error" role="alert">{createError}</div>}
+      <table className="grid kit-table">
+        <thead><tr>
+          <th className="rn">№</th><th className="gl" />
+          <th className="c-key">Компонент{categoryFilter}</th>
+          <th className="num">Ед.</th>
+          <th className="num" title="Количество на одно изделие">На 1</th>
+          <th className="num" title="Количество на всю планируемую партию">Нужно</th>
+          <th className="num" title="Свободный остаток в выбранном проекте">Свободно</th>
+          <th className="num" title="Резерв черновиков комплектации в выбранном проекте">В резерве</th>
+          <th className="num" title="Свободный остаток за вычетом потребности">Баланс
+            {canCheck && <ColumnFilter opts={KIT_BALANCE_FILTER} value={balanceFilter} onPick={setBalanceFilter} />}
+          </th>
+          <th className="num" title="Хватает на складе, ожидаем поставку, в комплектации или дефицит">Статус
+            {project && <ColumnFilter opts={KIT_STATUS_FILTER} value={statusFilter} onPick={setStatusFilter} />}
+          </th>
+          <th className="num" title="Остаток по всем складам, включая резерв">Всего</th>
+        </tr></thead>
+        <tbody>{shown.map(({ line, row, free, reserved, needed, balance, balanceTone, status }) => {
+          const qtyText = (qty: number) => `${num(qty)} ${line.component_uom}`.trimEnd()
+          const breakdown = [
+            `Всего ${qtyText(row.total.qty)}`,
+            ...row.total.locations.map(p => `${p.code} — ${qtyText(p.qty)}` +
+              (p.reserved ? ` · в резерве ${qtyText(p.reserved)}` : '')),
+            ...row.total.project_reserves.map(p => `Резерв по проекту ${p.code} — ${qtyText(p.qty)} без привязки к складу`),
+          ].join('\n')
+          return (
+            <tr key={line.id} className="row">
+              <td className="rn">{no(line)}</td>
+              <td className="gl"><ItemGlyph native={line.component_native} synced={line.component_synced}
+                locked={line.component_locked} /></td>
+              <td className="c-key"><EntityLink kind="item" id={line.component_id} open={openItem}
+                title={line.component_description}>{line.component_code}</EntityLink></td>
+              <td className="num kit-uom" title={line.component_uom}>{line.component_uom}</td>
+              <KitQuantity value={line.qty} icon="chip" />
+              <KitQuantity value={needed} icon="checklist" />
+              <KitQuantity value={project ? free : null} icon="layers" tone={free ? 'ok' : 'none'} />
+              <KitQuantity value={reserved || null} icon="lock" tone="wip" />
+              <KitQuantity value={balance} signed icon="warning" tone={balanceTone} />
+              <KitQuantity {...status.quantity} />
+              <KitQuantity value={row.total.qty} icon="layers" title={breakdown} />
+            </tr>
+          )
+        })}</tbody>
+      </table>
+      {shown.length === 0 && <div className="tab-empty">Нет компонентов по текущим фильтрам</div>}
+    </>
+  )
+}
+
+function kitRowStatus(expected: number, inProgress: number, free: number, balance: number | null, uom: string):
+  { key: string; quantity: KitQuantityProps } {
+  if (balance !== null && balance >= 0)
+    return { key: 'stock', quantity: { value: free, icon: 'layers', tone: 'ok',
+      title: `Хватает на партию · свободно ${num(free)} ${uom}` } }
+  if (expected > 0)
+    return { key: 'expected', quantity: { value: expected, icon: 'package', tone: 'wip',
+      title: `Ожидаем ${num(expected)} ${uom} по зафиксированным заказам` } }
+  if (inProgress > 0)
+    return { key: 'in_progress', quantity: { value: inProgress, icon: ORDER_ICON.kitting, tone: 'wip',
+      title: `В черновиках комплектации ${num(inProgress)} ${uom}` } }
+  return balance === null ? { key: '', quantity: { value: null, icon: 'warning' } }
+    : { key: 'shortage', quantity: { value: -balance, icon: 'warning', tone: 'order',
+      title: `Не хватает ${num(-balance)} ${uom}` } }
+}
+
+interface KitQuantityProps {
+  value: number | null; icon: string; tone?: 'none' | 'ok' | 'wip' | 'order' | 'exact'
+  signed?: boolean; title?: string
+}
+
+function KitQuantity({ value, icon, tone = 'none', signed, title }: KitQuantityProps) {
+  const text = value === null ? '—' : `${signed && value > 0 ? '+' : ''}${num(value)}`
+  return (
+    <td className="num" title={title ?? text}>
+      <span className="kit-quantity">
+        <span className="kit-number">{text}</span>
+        <span className={`ci sg sg-${tone} ci-${icon}`} hidden={value === null} aria-hidden="true" />
+      </span>
+    </td>
   )
 }
 
@@ -502,9 +685,21 @@ function BomBody({ lines, no, locked, busy, openItem, run }: {
 // Блок «Деньги» изделия (волна 26). Главное — факт, где он есть: у покупного — последняя
 // цена по счёту; у производимого (своего ещё не паяем) — живой пересчёт оценки по составу.
 // Все числа и сигналы считает движок (`engine.item_money`), здесь только знак.
-function ItemMoneyBlock({ m }: { m: ItemMoney }) {
+function ItemMoneyBlock({ m, stock: bomStock, project }: {
+  m: ItemMoney; stock: ItemBomStock | null; project?: ProjectRow
+}) {
   const stock = <Stat label="на складах" value={money(m.stock_value)} dim={m.stock_value === 0}
     title="Стоимость живых остатков всех партий изделия во всех проектах" />
+  const capacity = bomStock && <StatGroup aside>
+    <Stat label="Можем укомплектовать"
+      value={project && bomStock.total_kits !== null ? num(bomStock.project_kits[project.id] ?? 0) : '—'}
+      note={project?.code}
+      title="По свободным остаткам выбранного проекта после вычета резервов" />
+    <Stat label="По всем складам"
+      value={bomStock.total_kits === null ? '—' : num(bomStock.total_kits)}
+      note="при объединении остатков"
+      title="Предел при объединении свободных остатков всех проектов и локаций" />
+  </StatGroup>
   if (m.native) {
     const incomplete = m.incomplete ?? []
     return (
@@ -517,6 +712,7 @@ function ItemMoneyBlock({ m }: { m: ItemMoney }) {
               title={`вклад компонента в оценку: ${num(t.qty)} × оценка`} />))}
           {stock}
         </StatGroup>
+        {capacity}
         {m.estimate_stale &&
           <StatWarn title="живой пересчёт разошёлся с сохранённой оценкой — нажмите «Переоценить»">
             оценка устарела: сохранена {m.estimate != null ? money(m.estimate) : '—'} — переоцените
@@ -545,6 +741,7 @@ function ItemMoneyBlock({ m }: { m: ItemMoney }) {
           dim={m.max == null} title="потолок цены за штуку — риск для плана" />
         {stock}
       </StatGroup>
+      {capacity}
       {m.last != null && m.estimate_off &&
         <StatWarn title="оценка — цена, по которой считаются планы всех проектов">
           {m.estimate == null || drift === null
@@ -571,6 +768,7 @@ function AddComponent({ items, parentId, bom, busy, add }: {
   }, [items, parentId, bom])
   const [componentId, setComponentId] = useState<number | ''>('')
   const [qty, setQty] = useState('1')
+  const component = options.find(item => item.id === componentId)
 
   const submit = () => {
     const n = Number(qty)
@@ -595,6 +793,7 @@ function AddComponent({ items, parentId, bom, busy, add }: {
       <input className="qty-in" value={qty} disabled={busy}
         onChange={e => setQty(e.target.value)}
         onKeyDown={e => { if (e.key === 'Enter' && componentId) submit() }} />
+      {component && <span className="lbl">{component.uom}</span>}
       <button className="fh-ctl icon fh-add" title="Добавить компонент в состав"
         disabled={busy || !componentId} onClick={submit}>
         <span className="ci ci-add" /></button>

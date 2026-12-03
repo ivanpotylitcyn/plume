@@ -73,6 +73,7 @@ export function KittingView({ kittingId, isNew, openItem, openProject, openLot, 
                   <th className="num">Надо</th><th className="uom">Ед.</th>
                   <th className="num">Пробито</th>
                   <th className="num">Остаток</th>
+                  {wip && <th className="num" title="Количество в резерве этой комплектации">Резерв</th>}
                   {!locked && <th className="act" />}
                 </tr>
               </thead>
@@ -105,8 +106,18 @@ export function KittingView({ kittingId, isNew, openItem, openProject, openLot, 
       onUnfix={() => run(api.unlockKitting(c.id))}
       fixation={`kittings/${c.id}`}
       onDelete={del}
-      actions={[{ onClick: att.pick, label: 'Загрузить', icon: 'ci-new-file',
-        title: 'Загрузить файл (акт комплектации) — появится в табе «Файлы»', disabled: att.busy }]}
+      actions={[
+        ...(!locked && c.rows.some(row => row.need > 0) ? [{
+          onClick: () => run(api.setKittingReservation(c.id, false)),
+          label: 'Резерв всей партии', icon: 'ci-lock', disabled: busy,
+        }] : []),
+        ...(!locked && c.has_reservations ? [{
+          onClick: () => run(api.setKittingReservation(c.id, true)),
+          label: 'Снять весь резерв', icon: 'ci-unlock', disabled: busy,
+        }] : []),
+        { onClick: att.pick, label: 'Загрузить', icon: 'ci-new-file',
+          title: 'Загрузить файл (акт комплектации) — появится в табе «Файлы»', disabled: att.busy },
+      ]}
       fields={
         <OrderFields c={c} locked={locked} busy={busy}
           openProject={openProject}
@@ -193,7 +204,19 @@ function Component({ no, row, form, wip, busy, openItem, openLot, run }: {
         <td className="uom">{row.uom}</td>
         <td className="num">{num(row.pierced)}</td>
         <td className="num">{num(row.remaining)}</td>
-        {wip && <td className="act" />}
+        {!form.locked && <td className={`num${row.reserved > 0 ? ' g-on_order' : ''}`}
+          title={`Свой резерв: ${num(row.reserved)} · резерв других: ${num(row.reserved_by_others)}`}>
+          {num(row.reserved)}</td>}
+        {wip && <td className="act">
+          {row.need > 0 && row.reserved < row.need &&
+            <button className="fh-ctl icon" title="Зарезервировать компонент" disabled={busy}
+              onClick={() => run(api.setKittingReservation(form.id, false, row.component_id))}>
+              <span className="ci ci-lock" /></button>}
+          {row.reserved > 0 &&
+            <button className="fh-ctl icon" title="Снять резерв компонента" disabled={busy}
+              onClick={() => run(api.setKittingReservation(form.id, true, row.component_id))}>
+              <span className="ci ci-unlock" /></button>}
+        </td>}
       </tr>
       {/* Пробитая партия: чем именно закрыт компонент. Кол-во стоит в колонке
           «Пробито» — строка пайки в неё и складывается. */}
@@ -214,6 +237,7 @@ function Component({ no, row, form, wip, busy, openItem, openLot, run }: {
               : num(ln.qty)}
           </td>
           <td className="num" />
+          {!form.locked && <td className="num" />}
           {wip && <td className="act">
             <button className="fh-ctl icon fh-del" title="Убрать пробитую строку"
               disabled={busy} onClick={() => run(api.deleteLine(ln.id))}>
@@ -263,7 +287,7 @@ function GhostRow({ row, ghost, form, busy, run }: {
       <td className="c-key ind">
         {empty
           ? <>
-              нет лотов —{' '}
+              {row.reserved_by_others > 0 ? 'нет доступных лотов' : 'нет лотов'} —{' '}
               <Segment status="on_order" value={ghost.on_order} />
               <Segment status="to_order" value={ghost.to_order} />
             </>
@@ -279,6 +303,7 @@ function GhostRow({ row, ghost, form, busy, run }: {
             onChange={e => setQty(e.target.value)}
             onKeyDown={e => { if (e.key === 'Enter') pierce() }} />}
       </td>
+      <td className="num" />
       <td className="num" />
       <td className="act">
         {!empty &&

@@ -17,7 +17,8 @@ import type { OrderKind } from './orders'
 export type { OrderKind }
 
 export function OrderForm({ kind, id, items, isNew, openItem, openPurchase, openProject,
-  openCounterparty, openLot, openLocation, openRequisition, onChanged, onDeleted }: {
+  openCounterparty, openLot, openLocation, openRequisition, createReceiptRequisition,
+  onChanged, onDeleted }: {
   kind: OrderKind
   id: number
   items: ItemRow[]
@@ -29,6 +30,7 @@ export function OrderForm({ kind, id, items, isNew, openItem, openPurchase, open
   openLot: (id: number) => void            // в27: партии строк — ссылки на форму лота
   openLocation: (id: number) => void       // в27: «Куда» шапки — ссылка на локацию
   openRequisition: (id: number) => void    // в27: требования в акте комплектации
+  createReceiptRequisition: (id: number) => Promise<void>
   onChanged: () => void
   onDeleted: () => void
 }) {
@@ -37,6 +39,8 @@ export function OrderForm({ kind, id, items, isNew, openItem, openPurchase, open
       return <ReceiptView receiptId={id} items={items} isNew={isNew} openItem={openItem}
         openPurchase={openPurchase} openProject={openProject}
         openCounterparty={openCounterparty} openLot={openLot} openLocation={openLocation}
+        openRequisition={openRequisition}
+        createRequisition={createReceiptRequisition}
         onChanged={onChanged} onDeleted={onDeleted} />
     case 'requisition':
       return <RequisitionView requisitionId={id} isNew={isNew} openItem={openItem}

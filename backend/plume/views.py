@@ -582,6 +582,7 @@ def _item_detail_payload(item):
     ]
     # Оценка строк состава (2026-10-20) — та же функция, что топ-3 блока «Деньги».
     costs = {r['id']: r for r in engine.bom_line_costs(item)}
+    bom_lines = list(item.bom_lines.select_related('component', 'component__category'))
     bom = [
         {'id': bl.id, 'component_id': bl.component_id,
          'component_code': bl.component.code,
@@ -597,7 +598,7 @@ def _item_detail_payload(item):
          'qty': bl.qty,
          'cost': costs[bl.id]['cost'], 'cost_status': costs[bl.id]['cost_status'],
          'tree': costs[bl.id]['tree']}     # поддерево своего компонента (аккордеон)
-        for bl in item.bom_lines.select_related('component', 'component__category')
+        for bl in bom_lines
     ]
     # Ф15: партия черновика в этом табе ОСТАЁТСЯ (видно входящий поток: «10 едет, 0
     # принято»), но живости у неё нет — вью обязано отличать её от израсходованной,
@@ -617,6 +618,7 @@ def _item_detail_payload(item):
         'synced': item.synced, 'locked': item.locked, 'used': engine.item_is_used(item),
         'estimated_cost': item.estimated_cost,
         'bom': bom, 'where_used': where_used, 'lots': lots,
+        'bom_stock': engine.item_bom_stock(bom_lines) if item.native or bom else None,
         # 2026-10-20: где позиция в плане и в заказах (табы покупного изделия). У
         # производимого их не бывает — он рождается сборкой, а не закупкой.
         'procurements': [] if item.native else engine.item_procurements(item),
@@ -831,6 +833,16 @@ def kitting_line_detail(request, pk):
     return Response(engine.kitting_form(kitting))
 
 
+@api_view(['POST', 'DELETE'])
+def kitting_reservations(request, pk, component_id=None):
+    kitting = get_object_or_404(models.Kitting, pk=pk)
+    try:
+        engine.set_kitting_reservation(kitting, component_id, release=request.method == 'DELETE')
+    except ValidationError as e:
+        return _bad(e.messages[0] if e.messages else e)
+    return Response(engine.kitting_form(kitting))
+
+
 @api_view(['POST'])
 def kitting_lock(request, pk):
     """Закрыть комплектацию — рождается лот-прибор (`+RECEIPT`)."""
@@ -1038,8 +1050,21 @@ def receipt_lock(request, pk):
 def receipt_unlock(request, pk):
     """Снять замок — снова разрешить правку."""
     r = get_object_or_404(models.Receipt, pk=pk)
-    engine.unlock_receipt(r)
+    try:
+        engine.unlock_receipt(r)
+    except ValidationError as e:
+        return _bad(e.messages[0] if e.messages else e)
     return Response(engine.receipt_form(r))
+
+
+@api_view(['POST'])
+def receipt_requisition(request, pk):
+    receipt = get_object_or_404(models.Receipt, pk=pk)
+    try:
+        requisition = engine.create_requisition_from_receipt(receipt, _actor(request))
+    except ValidationError as e:
+        return _bad(e.messages[0] if e.messages else e)
+    return Response(engine.requisition_form(requisition), status=http.HTTP_201_CREATED)
 
 
 @api_view(['POST'])
@@ -1813,7 +1838,10 @@ def reassignment_lock(request, pk):
 def reassignment_unlock(request, pk):
     """Снять замок перевода — снова разрешить правку."""
     r = get_object_or_404(models.Reassignment, pk=pk)
-    engine.unlock_reassignment(r)
+    try:
+        engine.unlock_reassignment(r)
+    except ValidationError as e:
+        return _bad(e.messages[0] if e.messages else e)
     return Response(engine.reassignment_form(r))
 
 
@@ -1946,7 +1974,10 @@ def inventory_lock(request, pk):
 def inventory_unlock(request, pk):
     """Снять замок инвентаризации — снова разрешить правку."""
     i = get_object_or_404(models.Inventory, pk=pk)
-    engine.unlock_inventory(i)
+    try:
+        engine.unlock_inventory(i)
+    except ValidationError as e:
+        return _bad(e.messages[0] if e.messages else e)
     return Response(engine.inventory_form(i))
 
 

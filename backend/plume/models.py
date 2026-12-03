@@ -986,6 +986,24 @@ class Lot(VatFacts):
         return f'{self.label} ({self.project.code})'
 
 
+class KittingReservation(models.Model):
+    """Доступное количество компонента, выделенное черновику комплектации."""
+
+    document = models.ForeignKey(StockDocument, on_delete=models.CASCADE,
+                                 related_name='kitting_reservations')
+    item = models.ForeignKey(Item, on_delete=models.PROTECT,
+                             related_name='kitting_reservations')
+    qty = qty(verbose_name='зарезервировано')
+
+    class Meta:
+        verbose_name = 'резерв комплектации'
+        verbose_name_plural = 'резервы комплектации'
+        constraints = [
+            models.UniqueConstraint(fields=['document', 'item'], name='kitting_reservation_uniq'),
+            models.CheckConstraint(condition=Q(qty__gt=0), name='kitting_reservation_positive_qty'),
+        ]
+
+
 class StockMovement(models.Model):
     """Движение склада — пересчитываемая проекция из документов (не журнал).
     item и project выводятся из партии; тип — из origin+знак.

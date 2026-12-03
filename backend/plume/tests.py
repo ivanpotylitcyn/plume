@@ -467,6 +467,84 @@ class ProjectHealthTests(EngineTestBase):
 
 
 class StockMapTests(EngineTestBase):
+    def test_bom_stock_distinguishes_project_and_pooled_capacity(self):
+        device = self.make_item('DEVICE', manufactured=True)
+        case = self.make_item('CASE')
+        screw = self.make_item('SCREW')
+        case_line = models.BomLine.objects.create(parent=device, component=case, qty=D('0.2'))
+        screw_line = models.BomLine.objects.create(parent=device, component=screw, qty=D(2))
+        lines = [case_line, screw_line]
+        white = models.Project.objects.create(code='WHITE', kind=models.Project.Kind.INTERNAL_STOCK)
+        lot = self.receipt_lot(case, self.prj, D('1.1'))
+        self.receipt_lot(screw, self.prj, 2)
+        self.receipt_lot(screw, white, 8)
+        self.receipt_lot(case, white, 20, locked=False)
+        kitting = engine.create_kitting(self.prj, self.user, target_item=device, qty=D(1))
+        engine.add_kitting_line(kitting, case, lot, D('0.2'))
+
+        stock = engine.item_bom_stock(lines)
+        total = stock['rows'][case_line.id]['total']
+        self.assertEqual((total['qty'], total['kits']), (D('1.1'), 5))
+        self.assertEqual(stock['project_kits'], {self.prj.id: 1, white.id: 0})
+        self.assertEqual(stock['total_kits'], 5)
+
+        engine.lock_kitting(kitting)
+        self.assertEqual(engine.item_bom_stock(lines)['total_kits'], 4)
+
+    def test_bom_stock_counts_reserves_in_totals_and_attributes_only_known_locations(self):
+        device = self.make_item('DEVICE', manufactured=True)
+        component = self.make_item('MCU')
+        line = models.BomLine.objects.create(parent=device, component=component, qty=D(2))
+        white = models.Project.objects.create(code='WHITE', kind=models.Project.Kind.INTERNAL_STOCK)
+        self.receipt_lot(component, self.prj, 6, location=self.lab)
+        self.receipt_lot(component, self.prj, 4, location=self.main)
+        self.receipt_lot(component, white, 3, location=self.lab)
+        self.receipt_lot(component, white, 100, locked=False)
+        for project, qty in [(self.prj, 3), (white, 1)]:
+            draft = engine.create_kitting(project, self.user, target_item=device, qty=D(qty))
+            engine.set_kitting_reservation(draft)
+
+        self.client.force_login(self.user)
+        response = self.client.get(f'/api/items/{device.pk}/')
+        self.assertEqual(response.status_code, 200)
+        stock = response.json()['bom_stock']
+        row = stock['rows'][str(line.pk)]
+        self.assertEqual(row['projects'][str(self.prj.pk)], {
+            'free': 4, 'reserved': 6, 'kits': 2, 'expected': 0, 'in_progress': 0,
+        })
+        self.assertEqual(stock['project_kits'], {str(self.prj.pk): 2, str(white.pk): 0})
+        self.assertEqual(stock['total_kits'], 2)
+        self.assertEqual(row['total'], {
+            'qty': 13, 'kits': 2,
+            'locations': [{'code': 'LAB', 'qty': 9, 'reserved': 2},
+                          {'code': 'MAIN', 'qty': 4, 'reserved': 0}],
+            'project_reserves': [{'code': self.prj.code, 'qty': 6}],
+        })
+
+    def test_bom_stock_reports_expected_quantities_separately_from_stock(self):
+        device = self.make_item('DEVICE', manufactured=True)
+        component = self.make_item('MCU')
+        board = self.make_item('BOARD', manufactured=True)
+        component_line = models.BomLine.objects.create(parent=device, component=component, qty=D(2))
+        board_line = models.BomLine.objects.create(parent=device, component=board, qty=D(1))
+        procurement = engine.create_procurement(self.prj, self.user)
+        purchase = models.Purchase.objects.create(procurement=procurement, user=self.user,
+                                                  contractor=self.supplier, locked=True, date=DAY)
+        models.PurchaseLine.objects.create(purchase=purchase, item=component, qty=D(115))
+        draft = models.Purchase.objects.create(procurement=procurement, user=self.user, locked=False)
+        models.PurchaseLine.objects.create(purchase=draft, item=component, qty=D(50))
+        self.receipt_lot(component, self.prj, 15, purchase=purchase)
+        self.receipt_lot(component, self.prj, 40, purchase=purchase, locked=False)
+        engine.create_kitting(self.prj, self.user, target_item=board, qty=D(4))
+
+        stock = engine.item_bom_stock([component_line, board_line])
+        row = stock['rows'][component_line.id]
+        self.assertEqual(row['projects'][self.prj.pk]['expected'], D(100))
+        self.assertEqual(row['total']['qty'], D(15))
+        self.assertEqual(stock['rows'][board_line.id]['projects'][self.prj.pk]['in_progress'], D(4))
+        self.assertEqual(stock['project_kits'][self.prj.pk], 0)
+        self.assertEqual(stock['total_kits'], 0)
+
     def test_map_across_projects_sorted(self):
         white = models.Project.objects.create(
             code='WHITE', description='Собственный склад',
@@ -511,6 +589,66 @@ class KittingFormTests(EngineTestBase):
             project=self.prj, target_item=self.device, user=self.user,
             qty=D(qty), locked=False)
 
+    def test_reserve_component_then_batch_and_release(self):
+        first = self.make_kitting(3)
+        second = self.make_kitting(3)
+        lot = self.receipt_lot(self.case, self.prj, 5)
+        self.receipt_lot(self.res, self.prj, 10)
+        c = self.client
+        c.force_login(self.user)
+        path = f'/api/kittings/{first.pk}/reservations/'
+        response = c.post(f'{path}{self.case.pk}/')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(list(first.kitting_reservations.values_list('item_id', 'qty')),
+                         [(self.case.pk, D(3))])
+        self.assertEqual(c.post(path).status_code, 200)
+        self.assertEqual(dict(first.kitting_reservations.values_list('item_id', 'qty')),
+                         {self.case.pk: D(3), self.res.pk: D(6)})
+        engine.set_kitting_reservation(second)
+        row = next(r for r in engine.kitting_form(second)['rows'] if r['component_id'] == self.case.pk)
+        self.assertEqual((row['reserved'], row['reserved_by_others'], row['ghost']['have']),
+                         (D(2), D(3), D(2)))
+        self.assertEqual(engine.lot_live_qty(lot), D(5))
+        self.assertEqual(c.delete(f'{path}{self.case.pk}/').status_code, 200)
+        self.assertFalse(first.kitting_reservations.filter(item=self.case).exists())
+        self.assertEqual(c.delete(path).status_code, 200)
+        self.assertFalse(first.kitting_reservations.exists())
+
+    def test_reservation_protects_stock_through_posting_and_unposting(self):
+        first = self.make_kitting(3)
+        second = self.make_kitting(4)
+        lot = self.receipt_lot(self.case, self.prj, 5)
+        engine.set_kitting_reservation(first)
+        engine.add_kitting_line(first, self.case, lot, D(3))
+        engine.add_kitting_line(second, self.case, lot, D(4))
+        transfer = engine.create_transfer(self.prj, self.user, 'Т-1', contractor=self.supplier)
+        engine.add_transfer_line(transfer, lot, D(4))
+        with self.assertRaisesMessage(ValidationError, 'резерв другой комплектации'):
+            engine.lock_transfer(transfer)
+        with self.assertRaisesMessage(ValidationError, 'резерв другой комплектации'):
+            engine.lock_kitting(second)
+        self.client.force_login(self.user)
+        response = self.client.post(f'/api/receipts/{lot.origin_id}/unlock/')
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(engine.lot_live_qty(lot), D(5))
+        engine.lock_kitting(first)
+        self.assertEqual(engine.lot_live_qty(lot), D(2))
+        self.assertFalse(first.kitting_reservations.exists())
+        engine.unlock_kitting(first)
+        self.assertEqual(engine.lot_live_qty(lot), D(5))
+        self.assertFalse(first.kitting_reservations.exists())
+
+    def test_smaller_batch_and_removal_release_reserve(self):
+        kitting = self.make_kitting(3)
+        self.receipt_lot(self.case, self.prj, 5)
+        engine.set_kitting_reservation(kitting)
+        engine.update_kitting(kitting, qty=D(1))
+        self.assertEqual(kitting.kitting_reservations.get().qty, D(1))
+        engine.update_kitting(kitting, qty=D(4))
+        self.assertEqual(kitting.kitting_reservations.get().qty, D(1))
+        engine.delete_stock_document(kitting)
+        self.assertFalse(models.KittingReservation.objects.exists())
+
     def test_target_pick_on_click_born_draft_sets_one_sample(self):
         """Клик-проход Ивана, 500 на выборе НАШЕГО изделия: комплектация рождается по
         клику без кол-ва (Ф12e), и проекция падала на `bl.qty * None`. У покупного
@@ -527,6 +665,21 @@ class KittingFormTests(EngineTestBase):
         self.assertEqual(rows['RES']['need'], D(2))        # 2×1
         engine.update_kitting(k, qty=D(3))                 # своё кол-во не перетёрто
         self.assertEqual(engine.kitting_form(k)['rows'][0]['need'], D(3))
+
+    def test_create_draft_from_item_batch_with_shortage(self):
+        project = models.Project.objects.create(code='P2', kind=models.Project.Kind.EXTERNAL)
+        self.client.force_login(self.user)
+        response = self.client.post('/api/kittings/', {
+            'target_item_id': self.device.pk, 'project_id': project.pk, 'qty': 10,
+        }, content_type='application/json')
+
+        self.assertEqual(response.status_code, 201)
+        form = response.json()
+        self.assertEqual((form['target_id'], form['project_id'], form['qty']), (self.device.pk, project.pk, 10))
+        self.assertFalse(form['locked'])
+        self.assertFalse(form['has_reservations'])
+        self.assertEqual(form['born_lots'], [])
+        self.assertEqual(form['worst_status'], 'to_order')
 
     def test_kitting_target_must_be_native(self):
         """«Комплектуем только своё» (решение Ивана 2026-07-31): покупное изделие в цель
@@ -8107,6 +8260,58 @@ class Wave27StockContourTests(EngineTestBase):
         self.assertEqual(engine.create_inventory(self.prj, self.user).location, self.lab)
         self.assertEqual(engine.create_requisition(self.prj, self.user).location, self.lab)
         self.assertIsNone(engine.create_transfer(self.prj, self.user).location)
+
+    def test_create_requisition_from_receipt_only_unplanned_central_balance(self):
+        item = self.make_item('CPU')
+        lot = self.receipt_lot(item, self.prj, 10)
+        other = self.receipt_lot(item, self.prj, 20)
+        issued = engine.create_requisition(self.prj, self.user, 'Т-1')
+        engine.add_requisition_line(issued, lot, D(2))
+        engine.lock_requisition(issued)
+        pending = engine.create_requisition(self.prj, self.user, 'Т-2')
+        engine.add_requisition_line(pending, lot, D(3))
+        self.client.force_login(self.user)
+        path = f'/api/receipts/{lot.origin_id}/requisition/'
+
+        response = self.client.post(path)
+        self.assertEqual(response.status_code, 201)
+        req = response.json()
+        self.assertEqual(req['number'], 'б.н.')
+        self.assertFalse(req['locked'])
+        self.assertEqual(req['project_id'], self.prj.pk)
+        self.assertEqual([(r['lot_id'], r['qty']) for r in req['lines']], [(lot.pk, 5)])
+        self.assertEqual(engine.lot_live_qty(lot, self.central), D(8))
+        self.assertEqual(engine.lot_live_qty(other, self.central), D(20))
+        self.assertEqual(self.client.post(path).status_code, 400)
+        orders = self.client.get('/api/requisitions/').json()
+        self.assertFalse(next(r for r in orders if r['id'] == req['id'])['has_files'])
+
+    def test_receipt_lists_requirements_and_only_counts_fixed_coverage(self):
+        item = self.make_item('CPU')
+        receipt = engine.create_receipt(self.prj, self.user, 'У-1', contractor=self.supplier)
+        first = engine.add_receipt_lot(receipt, item, D(5))
+        second = engine.add_receipt_lot(receipt, item, D(4))
+        engine.add_receipt_lot(receipt, item, D(2))
+        engine.lock_receipt(receipt)
+        other = self.receipt_lot(item, self.prj, 6)
+        issued = engine.create_requisition(self.prj, self.user, 'Т-1')
+        engine.add_requisition_line(issued, first, D(2))
+        engine.add_requisition_line(issued, second, D(4))
+        engine.add_requisition_line(issued, other, D(1))
+        engine.lock_requisition(issued)
+        pending = engine.create_requisition(self.prj, self.user, 'Т-2')
+        engine.add_requisition_line(pending, first, D(3))
+
+        self.client.force_login(self.user)
+        response = self.client.get(f'/api/receipts/{receipt.pk}/')
+        self.assertEqual(response.status_code, 200)
+        form = response.json()
+        self.assertEqual([(r['id'], r['lines'], r['locked']) for r in form['requisitions']],
+                         [(pending.pk, 1, False), (issued.pk, 2, True)])
+        self.assertEqual(form['issued_lots'], 1)
+
+        engine.lock_requisition(pending)
+        self.assertEqual(engine.receipt_form(receipt)['issued_lots'], 2)
 
     def test_own_kinds_refuse_central_and_foreign_kinds_refuse_location(self):
         k = engine.create_kitting(self.prj, self.user)

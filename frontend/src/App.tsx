@@ -328,8 +328,8 @@ export default function App() {
     reassignment: 'reassignments', writeoff: 'writeoffs', inventory: 'inventories',
     relocation: 'relocations', requisition: 'requisitions',
   }
-  const bornOrder = (k: OrderKind) =>
-    born(ORDER_PATH[k], k, () => reloadOrderKind(k), id => openOrder(k, id))
+  const bornOrder = (k: OrderKind, body?: object) =>
+    born(ORDER_PATH[k], k, () => reloadOrderKind(k), id => openOrder(k, id), body)
   // Ключ выбранного ордера для подсветки строки (id пересекаются между таблицами).
   const orderSelKey = sel && ORDER_SEL_KINDS.has(sel.kind) && 'id' in sel
     ? `${sel.kind}:${sel.id}` : null
@@ -532,9 +532,10 @@ export default function App() {
             openLot={openLot}
             onChanged={() => { reloadProjects(); reloadWriteoffs(); reloadReassignments() }}
             onDeleted={() => { reloadProjects(); setSel(null) }} />}
-        {sel?.kind === 'item' && <ItemView itemId={sel.id} items={items}
+        {sel?.kind === 'item' && <ItemView itemId={sel.id} items={items} projects={projects}
           isNew={isFresh('item', sel.id)}
           openItem={openItem} openOrder={openOrder}
+          createKitting={body => bornOrder('kitting', body)}
           openProcurement={openProcurement} openPurchase={openPurchase} openProject={openProject}
           openCounterparty={openCounterparty} openLot={openLot} onChanged={reloadItems}
           onDeleted={() => setSel(null)} />}
@@ -548,6 +549,9 @@ export default function App() {
             openItem={openItem} openPurchase={openPurchase} openProject={openProject}
             openCounterparty={openCounterparty} openLot={openLot} openLocation={openLocation}
             openRequisition={openRequisition}
+            createReceiptRequisition={receiptId =>
+              born(`receipts/${receiptId}/requisition`, 'requisition',
+                () => reloadOrderKind('requisition'), openRequisition)}
             onChanged={() => reloadOrderKind(o.kind)}
             onDeleted={() => { reloadOrderKind(o.kind); setSel(null) }} />
         })()}
