@@ -272,11 +272,13 @@ export function ItemView({ itemId, items, projects, isNew, openItem, openOrder, 
       // входящий поток), но идёт нейтральным тоном — она не «исчерпана», а не принята.
       : <table className="grid">
           <thead><tr><th className="rn">№</th><th className="gl" />
+            {!composable && <th className="c-txt">PN</th>}
             <th className="c-fit">Проект</th>
             <th className="num">Рожд.</th>
             <th className="num">Остаток</th>
             <th className="uom">Ед.</th>
-            <th className="c-fit">PN</th><th className="c-desc">Наименование</th>
+            {composable && <th className="c-fit">PN</th>}
+            <th className="c-desc">Наименование</th>
           </tr></thead>
           <tbody>{d.lots.map((l, i) => (
             <tr key={l.id} className="row">
@@ -284,6 +286,10 @@ export function ItemView({ itemId, items, projects, isNew, openItem, openOrder, 
               <td className="gl"><LotLink id={l.id} open={openLot}>
                 <LotGlyph native={d.native} liveQty={l.live_qty} draft={!l.origin_locked} />
               </LotLink></td>
+              {!composable && <td className="c-txt">
+                <EntityLink kind="lot" id={l.id} open={openLot} className="link cell-ellip"
+                  title={l.lot_code || 'Открыть партию без PN'}>{l.lot_code || '—'}</EntityLink>
+              </td>}
               <td className="c-fit code">{l.project_code}</td>
               <td className="num">{num(l.qty_born)}</td>
               {/* Ф15: у партии черновика остатка нет вовсе — прочерк, а не 0 (ноль
@@ -293,8 +299,9 @@ export function ItemView({ itemId, items, projects, isNew, openItem, openOrder, 
                 : 'Партия ещё не на складе — зафиксируйте документ-origin'}>
                 {l.origin_locked ? num(l.live_qty) : '—'}</td>
               <td className="uom">{d.uom}</td>
-              <td className="c-txt">
-                <span className="cell-ellip" title={l.lot_code}>{l.lot_code || '—'}</span></td>
+              {composable && <td className="c-txt">
+                <span className="cell-ellip" title={l.lot_code}>{l.lot_code || '—'}</span>
+              </td>}
               <td className="c-desc">
                 <span className="cell-ellip" title={l.lot_description}>{l.lot_description || '—'}</span></td>
             </tr>))}</tbody>

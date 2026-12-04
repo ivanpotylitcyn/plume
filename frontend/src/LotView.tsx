@@ -8,14 +8,14 @@
 //   предшественник). Где лежит — не однозначно (бывает два места), поэтому разбивка по
 //   локациям стоит в «Деньгах» у строки «Остаток».
 // * **Деньги** — раскладка жизни: рождено = впаяно + передано + списано + переведено +
-//   остаток, каждый член в рублях и штуках. Сумма сходится до копейки (движок).
+//   остаток. Количество — основное значение, деньги — подпись. Сумма сходится до копейки.
 // * **Табы**: История (`notebook` — ордера) · Применение (`rocket` — изделия) · Состав
 //   (`chip`, только у лота-прибора — паспорт). Глифы — у режимов (§2).
 import { Fragment, useEffect, useState, type ReactNode } from 'react'
 import { api, type DocRef, type LotCompositionRow, type LotForm, type LotRef } from './api'
 import { FormShell, type FormTab } from './FormShell'
 import { Field, viewDate } from './FormField'
-import { MoneyBlock, Stat, StatGroup } from './StatPanel'
+import { Stat, StatGroup, StatPanel } from './StatPanel'
 import { EntityLink } from './EntityLink'
 import { LotGlyph, count, money, moneyCol, num } from './status'
 import { ORDER_LABEL, type OrderKind } from './orders'
@@ -45,8 +45,8 @@ export function LotView({ lotId, openItem, openProject, openOrder, openLot }: {
   const lot = (r: LotRef) => (
     <EntityLink kind="lot" id={r.id} open={openLot} title={r.description}>{r.label}</EntityLink>)
   const part = (label: string, p: { qty: number; cost: number }, title: string) => (
-    <Stat label={label} value={money(p.cost)} dim={!p.qty} title={title}
-      note={`${num(p.qty)} ${uom}`} />)
+    <Stat label={label} value={`${num(p.qty)} ${uom}`} dim={!p.qty} title={title}
+      note={money(p.cost)} />)
   const places = m.remaining.places.map(p => `${p.location_code} ${num(p.qty)}`).join(' · ')
 
   const tabs: FormTab[] = [
@@ -148,20 +148,21 @@ export function LotView({ lotId, openItem, openProject, openOrder, openLot }: {
       </>}
       // Блок «Деньги»: главное — остаток (что лежит сегодня), поддержка — откуда он:
       // рождено и куда ушло. Члены сходятся с рождённым до копейки (движок).
-      extra={<MoneyBlock label="остаток" value={m.remaining.cost}
-        title="Стоимость живого остатка партии"
-        note={`${num(m.remaining.qty)} ${uom}${places ? ` · ${places}` : ''}`}>
+      extra={<StatPanel>
+        <Stat main label="остаток" value={`${num(m.remaining.qty)} ${uom}`}
+          title="Количество и стоимость живого остатка партии"
+          note={money(m.remaining.cost) + (places ? ` · ${places}` : '')} />
         <StatGroup>
-          <Stat label="рождено" value={money(m.born.cost)}
-            note={`${num(m.born.qty)} ${uom}` + (m.born.unit_cost != null
+          <Stat label="рождено" value={`${num(m.born.qty)} ${uom}`}
+            note={money(m.born.cost) + (m.born.unit_cost != null
               ? ` · ${money(m.born.unit_cost)} за ${uom}` : '')}
-            title="Стоимость и количество партии при рождении" />
+            title="Количество и стоимость партии при рождении" />
           {part('впаяно', m.kitted, 'Ушло в изделия — зафиксированные комплектации')}
           {part('передано', m.transferred, 'Отгружено заказчикам')}
           {part('списано', m.written_off, 'Списано актами')}
           {part('переведено', m.reassigned, 'Переведено в другие проекты лотами-потомками')}
         </StatGroup>
-      </MoneyBlock>}
+      </StatPanel>}
       tabs={tabs}
     />
   )
