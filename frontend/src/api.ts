@@ -1072,8 +1072,8 @@ export const api = {
   lockPurchase: (id: number) => send<PurchaseForm>('POST', `/api/purchases/${id}/lock/`),
   unlockPurchase: (id: number) => send<PurchaseForm>('POST', `/api/purchases/${id}/unlock/`),
   // Ф6: заказ → УПД. Отдаёт форму РОЖДЁННОЙ поставки — в неё и переходим.
-  receiptFromPurchase: (id: number) =>
-    send<ReceiptForm>('POST', `/api/purchases/${id}/receipt/`),
+  receiptFromPurchase: (id: number, itemIds: number[]) =>
+    send<ReceiptForm>('POST', `/api/purchases/${id}/receipt/`, { item_ids: itemIds }),
   projectPurchases: (id: number) => get<ProjectPurchaseRow[]>(`/api/projects/${id}/purchases/`),
   projectSupply: (id: number) => get<ProjectSupply>(`/api/projects/${id}/supply/`),
 

@@ -2579,13 +2579,11 @@ PURCHASE_CLOSED_NO_RECEIPT = (
 
 
 @transaction.atomic
-def create_receipt_from_purchase(purchase, user, number='', date=None):
-    """Родить черновик УПД по заказу: строки — ОСТАТКОМ заказа (волна 19, Ф6).
+def create_receipt_from_purchase(purchase, user, number='', date=None, *, item_ids=None):
+    """Родить черновик УПД по заказу с остатками выбранных позиций.
 
-    В 98% случаев накладная повторяет заказ 1:1, и набивать строки заново незачем.
-    Остаток (`qty − уже получено`, тот же `_line_received`, что красит форму заказа)
-    вместо полного количества даёт «поставку частями» бесплатно: повторный вызов на
-    частично закрытом заказе рождает вторую накладную ровно на недостающее.
+    Без `item_ids` берём все незакрытые позиции (волна 19, Ф6). Количество считаем
+    при создании как `qty − уже получено` по зафиксированным поставкам.
 
     Поставщик — `purchase.contractor` (волна 19, Ф17): «кто привёз» наследуется от «у
     кого купили», копией при рождении. До Ф17 он читался сквозь цепочку
@@ -2626,6 +2624,14 @@ def create_receipt_from_purchase(purchase, user, number='', date=None):
     remaining = [(line, rest) for line, rest in remaining if rest > 0]
     if not remaining:
         raise ValidationError(PURCHASE_CLOSED_NO_RECEIPT)
+    if item_ids is not None:
+        selected = set(item_ids)
+        if not selected:
+            raise ValidationError('Выберите хотя бы одну позицию заказа.')
+        if selected.difference(line.item_id for line, _ in remaining):
+            raise ValidationError(
+                'Некоторые выбранные позиции больше недоступны. Обновите заказ и повторите выбор.')
+        remaining = [(line, rest) for line, rest in remaining if line.item_id in selected]
 
     receipt = _born_order(
         models.Receipt, purchase.project, user, number, date,

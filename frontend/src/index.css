@@ -1281,6 +1281,7 @@ tr.row.ghost td { color: var(--fg-dim); }
 .dialog .refusal { margin: 0 0 12px; color: var(--st-order); }
 .dialog .wait { margin: 0 0 12px; color: var(--fg-dim); }
 .dialog .dialog-cmds { display: flex; justify-content: flex-end; gap: 6px; }
+.dialog .dialog-cmds .fh-ctl:disabled { opacity: .4; cursor: default; background: none; }
 /* Окно с выбором строк (волна 24, «Новый заказ»): шире, а таблица выбора прокручивается
    внутри окна — команды остаются на виду при любом размере плана. */
 .dialog--wide { width: 760px; }

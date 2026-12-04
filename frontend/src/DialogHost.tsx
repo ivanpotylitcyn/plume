@@ -9,7 +9,7 @@ import { createPortal } from 'react-dom'
 import { bindDialogHost, dialogLines, type DialogLine, type Pending } from './dialog'
 
 export function DialogBox({ title, lines, refusal, wait, verb, icon, danger, onConfirm, onClose,
-  closeLabel, wide, children }: {
+  closeLabel, wide, confirmDisabled, children }: {
   title?: string
   lines?: DialogLine[]
   refusal?: string | null
@@ -18,6 +18,7 @@ export function DialogBox({ title, lines, refusal, wait, verb, icon, danger, onC
   icon?: string
   danger?: boolean
   onConfirm?: () => void     // нет — окно-сообщение (одна команда)
+  confirmDisabled?: boolean
   onClose: () => void
   closeLabel: string
   wide?: boolean             // окно с таблицей выбора (волна 24, «Новый заказ»)
@@ -26,7 +27,10 @@ export function DialogBox({ title, lines, refusal, wait, verb, icon, danger, onC
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.key === 'Escape') { e.preventDefault(); onClose() }
-      if (e.key === 'Enter') { e.preventDefault(); (onConfirm ?? onClose)() }
+      if (e.key === 'Enter') {
+        e.preventDefault()
+        if (!confirmDisabled) (onConfirm ?? onClose)()
+      }
     }
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
@@ -48,7 +52,8 @@ export function DialogBox({ title, lines, refusal, wait, verb, icon, danger, onC
             <span className="ci ci-close" />
           </button>
           {onConfirm &&
-            <button className={'fh-ctl' + (danger ? ' fh-del' : '')} onClick={onConfirm} autoFocus>
+            <button className={'fh-ctl' + (danger ? ' fh-del' : '')} onClick={onConfirm}
+              disabled={confirmDisabled} autoFocus>
               <span className="lbl">{verb}</span>
               {icon && <span className={'ci ' + icon} />}
             </button>}

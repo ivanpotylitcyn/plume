@@ -90,6 +90,11 @@ export function ItemView({ itemId, items, projects, isNew, openItem, openOrder, 
 
   // Состав правим у производимых (или если он уже задан) — у покупных BOM нет.
   const composable = d.native || d.bom.length > 0
+  const bomPieces = Number(d.bom.reduce((sum, line) =>
+    sum + (line.component_uom === 'шт' ? line.qty : 0), 0).toFixed(4))
+  const bomPiecesLabel = Number.isInteger(bomPieces)
+    ? count(bomPieces, 'компонент', 'компонента', 'компонентов')
+    : `${num(bomPieces)} компонента`
   const bomStock = d.bom_stock
   const stockProject = projects.find(p => p.id === stockProjectId)
     ?? projects.find(p => p.kind === 'external' && !p.locked && bomStock?.project_kits[p.id] !== undefined)
@@ -338,14 +343,18 @@ export function ItemView({ itemId, items, projects, isNew, openItem, openOrder, 
   return (
     <FormShell
       id={d.id} code={d.code} entity="изделие" locked={formLocked} error={err}
-      // Мета (§13.6) — СЧЁТ ПО ТАБАМ в их порядке, число впереди подписи («17
-      // компонентов · 2 вхождения»): читается фразой. Поля не повторяет, глифа нет
+      // Мета (§13.6) — счёт по табам в их порядке. У состава — строки и штуки.
+      // Поля не повторяет, глифа нет
       // (он есть в списке и однозначно читается по доступным командам).
       // «Спящий» — не счётчик: это «ни одной живой ссылки, можно удалять» (шире
       // вхождений — сюда же лоты, строки заказов, потребность, комплектации).
       // Обратное («используется») молчит: об этом говорят сами счётчики.
       meta={<>
-        {composable && <>{count(d.bom.length, 'компонент', 'компонента', 'компонентов')} · </>}
+        {composable && <>
+          <span title="Строки состава / количество в штуках">
+            {d.bom.length} / {bomPiecesLabel}
+          </span> ·{' '}
+        </>}
         {count(d.where_used.length, 'вхождение', 'вхождения', 'вхождений')} ·{' '}
         {!d.native && <>
           {count(d.procurements.length, 'закупка', 'закупки', 'закупок')} ·{' '}

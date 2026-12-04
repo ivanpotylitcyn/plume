@@ -1300,6 +1300,27 @@ class ReceiptFromPurchaseTests(EngineTestBase):
         self.assertEqual(body['purchase_id'], self.p.id)
         self.assertEqual(len(body['lots']), 2)
 
+    def test_http_creates_receipt_with_only_selected_position_and_its_remainder(self):
+        self.receipt_lot(self.item, self.prj, 15, purchase=self.p)
+        self.client.force_login(self.user)
+        resp = self.client.post(f'/api/purchases/{self.p.id}/receipt/',
+                                {'item_ids': [self.item.id]}, content_type='application/json')
+        self.assertEqual(resp.status_code, 201)
+        lot = models.Receipt.objects.get(pk=resp.json()['id']).lots.get()
+        self.assertEqual(lot.item_id, self.item.id)
+        self.assertEqual(lot.qty, D(25))
+
+    def test_http_rejects_empty_or_unavailable_selection_without_creating_a_draft(self):
+        self.receipt_lot(self.other, self.prj, 10, purchase=self.p)
+        unrelated = self.make_item('OTHER')
+        self.client.force_login(self.user)
+        for selection in ([], None, [True], [self.item.id, self.other.id], [unrelated.id]):
+            with self.subTest(selection=selection):
+                resp = self.client.post(f'/api/purchases/{self.p.id}/receipt/',
+                                        {'item_ids': selection}, content_type='application/json')
+                self.assertEqual(resp.status_code, 400)
+                self.assertFalse(models.Receipt.objects.filter(purchase=self.p, locked=False).exists())
+
 
 class PurchaseContractorTests(EngineTestBase):
     """Волна 19, Ф17: контрагент у всех трёх уровней контура.

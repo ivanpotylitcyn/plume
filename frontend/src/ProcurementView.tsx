@@ -7,7 +7,7 @@
 // Волна 19 (Ф12c): форма по канону §13. Табы — Строки · Потребность · Заказы · Файлы
 // (разбор в комментарии к `tabs`).
 import { useEffect, useState } from 'react'
-import { api, type ProcurementForm, type AllocationRow, type ItemRow } from './api'
+import { api, type ProcurementForm, type ItemRow } from './api'
 import { AuthorField, ProjectField, useFormLock } from './FormHeader'
 import { ProcurementMoney } from './ProcurementMoney'
 import { FormShell, type FormTab } from './FormShell'
@@ -15,7 +15,7 @@ import { TextField } from './FormField'
 import { AttachmentList, useAttachments } from './AttachmentPanel'
 import { AllocationRows, PurchaseFan, useAllocation } from './AllocationPanel'
 import { DemandRows, useDemand } from './DemandPanel'
-import { DialogBox } from './DialogHost'
+import { OrderPositionsDialog } from './OrderPositionsDialog'
 import { count, num, sumByUom } from './status'
 import { ask, tell } from './dialog'
 
@@ -141,7 +141,11 @@ export function ProcurementView({ procurementId, items, isNew, openItem,
 
   return (<>
     {picking && alloc.p &&
-      <NewPurchaseDialog rows={alloc.p.rows} code={c.code ?? `#${c.id}`}
+      <OrderPositionsDialog rows={alloc.p.rows}
+        title={`Новый заказ из закупки «${c.code ?? `#${c.id}`}»`}
+        description="Отмеченные позиции уйдут в черновой заказ количеством остатка — дальше заказ правится в своей форме."
+        remainingTitle="хотим − уже в заказах; столько уйдёт в новый заказ"
+        verb="Создать заказ" icon="ci-package"
         onConfirm={bornPurchase} onClose={() => setPicking(false)} />}
     <FormShell
       id={c.id} code={c.code ?? ''} entity="закупку" locked={locked} error={err}
@@ -188,67 +192,6 @@ export function ProcurementView({ procurementId, items, isNew, openItem,
       tabs={tabs}
     />
   </>)
-}
-
-// Окно «Новый заказ» (волна 24, решение Ивана): какие позиции плана попадут в новый
-// заказ. По умолчанию отмечены строки с остатком > 0 — частый случай «выбрать всё,
-// приложить счёт, конец». Строки без остатка видны, но сняты: взять их — осознанное
-// действие (уйдут нулём). Разъезд по счетам — второй «Новый заказ» по остатку, особого
-// режима нет. Пустой выбор законен: заказ наберут руками в его форме.
-function NewPurchaseDialog({ rows, code, onConfirm, onClose }: {
-  rows: AllocationRow[]; code: string
-  onConfirm: (itemIds: number[]) => void; onClose: () => void
-}) {
-  const [picked, setPicked] = useState(
-    () => new Set(rows.filter(r => r.remaining > 0).map(r => r.item_id)))
-  const allOn = picked.size === rows.length
-  const toggle = (id: number) => setPicked(prev => {
-    const next = new Set(prev)
-    if (next.has(id)) next.delete(id); else next.add(id)
-    return next
-  })
-  return (
-    <DialogBox wide title={`Новый заказ из закупки «${code}»`}
-      lines={[{ text: 'отмеченные позиции уйдут в черновой заказ количеством остатка — '
-        + 'дальше заказ правится в своей форме' }]}
-      verb="Создать заказ" icon="ci-package" closeLabel="Отмена"
-      onConfirm={() => onConfirm(rows.filter(r => picked.has(r.item_id)).map(r => r.item_id))}
-      onClose={onClose}>
-      <div className="kit-actions">
-        <button className="btn sm"
-          onClick={() => setPicked(allOn ? new Set() : new Set(rows.map(r => r.item_id)))}>
-          {allOn ? 'снять все' : 'выбрать все'}
-        </button>
-        <span className="lbl">отмечено {picked.size} из {rows.length}</span>
-      </div>
-      <div className="dialog-body">
-        <table className="grid">
-          <thead><tr>
-            <th className="pick" /><th className="rn">№</th><th className="c-key">Компонент</th>
-            <th className="c-desc">Описание</th>
-            <th className="num" title="хотим − уже в заказах; столько уйдёт в новый заказ">
-              Остаток</th>
-            <th className="uom">Ед.</th>
-          </tr></thead>
-          <tbody>{rows.map((r, i) => (
-            <tr key={r.item_id} className="row">
-              <td className="pick">
-                <input type="checkbox" checked={picked.has(r.item_id)}
-                  onChange={() => toggle(r.item_id)} /></td>
-              <td className="rn">{i + 1}</td>
-              <td className="c-key"><span className="code">{r.item_code}</span></td>
-              <td className="c-desc">
-                <span className="cell-ellip" title={r.item_description}>
-                  {r.item_description}</span></td>
-              <td className="num">
-                <span className={r.remaining > 0 ? undefined : 'dim'}>
-                  {num(Math.max(0, r.remaining))}</span></td>
-              <td className="uom">{r.uom}</td>
-            </tr>))}</tbody>
-        </table>
-      </div>
-    </DialogBox>
-  )
 }
 
 // `LineRow` и `GhostRow` плоского таба «Строки» сняты 2026-08-11 вместе с ним самим:

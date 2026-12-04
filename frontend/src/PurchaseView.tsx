@@ -27,6 +27,7 @@ import { CounterpartyRef, ItemGlyph, StatusGlyph,
 import { ColumnFilter, useCategoryFilter } from './ColumnFilter'
 import { CounterpartyPicker, ItemPicker } from './Picker'
 import { EntityLink } from './EntityLink'
+import { OrderPositionsDialog } from './OrderPositionsDialog'
 import { ask, tell } from './dialog'
 
 // Фильтр поступления: главный вопрос к заказу — «что ещё не приехало». Словарь тот же по
@@ -49,6 +50,7 @@ export function PurchaseView({ purchaseId, items, procurements, isNew, openItem,
   const [c, setC] = useState<PurchaseForm | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [picking, setPicking] = useState(false)
   const [rev, setRev] = useState(0)     // растёт на мутациях — освежает кандидатов строки
   const [rest, setRest] = useState<RestFilter>('any')        // фильтр колонки «Поступило»
   // Ф17: контрагент заказа («у кого купили») — своё поле, обязательное к фиксации.
@@ -57,7 +59,7 @@ export function PurchaseView({ purchaseId, items, procurements, isNew, openItem,
   const { unlocked, toggle } = useFormLock(purchaseId, isNew)
 
   useEffect(() => {
-    setC(null); setErr(null)
+    setC(null); setErr(null); setPicking(false)
     api.purchase(purchaseId).then(setC).catch(e => setErr(String(e)))
   }, [purchaseId])
   useEffect(() => { reloadSuppliers() }, [])
@@ -104,18 +106,13 @@ export function PurchaseView({ purchaseId, items, procurements, isNew, openItem,
   const coverage = c.total_received === 0 ? 'sub'
     : c.rows.every(r => r.remaining <= 0) ? 'g-available' : 'g-on_order'
 
-  // Ф6, поток «Заказ → УПД»: накладная повторяет заказ 1:1, набивать её заново незачем.
-  // Кнопка живёт у ЗАФИКСИРОВАННОГО заказа (черновик ещё правится — поставки по
-  // неутверждённому обязательству не бывает) и только пока есть остаток. Гейт
-  // дублируется движком; здесь он гасит кнопку и ОБЪЯСНЯЕТ причину — молчаливо
-  // отключённая команда учит хуже, чем подсказка.
-  const open = c.rows.some(r => r.remaining > 0)
+  const outstanding = c.rows.filter(r => r.remaining > 0)
   const receiptWhy = !fixed ? 'Сперва зафиксируйте заказ — поставка создаётся по утверждённому'
-    : !open ? 'Заказ закрыт полностью — принимать нечего'
-    : 'Создать черновик поставки, преднабитый остатком заказа'
-  const makeReceipt = () => {
-    setBusy(true); setErr(null)
-    api.receiptFromPurchase(c.id)
+    : outstanding.length === 0 ? 'Заказ закрыт полностью — принимать нечего'
+    : 'Выбрать позиции для черновика поставки'
+  const makeReceipt = (itemIds: number[]) => {
+    setPicking(false); setBusy(true); setErr(null)
+    api.receiptFromPurchase(c.id, itemIds)
       .then(r => { onChanged(); openReceipt(r.id) })
       .catch(e => setErr(e instanceof Error ? e.message : String(e)))
       .finally(() => setBusy(false))
@@ -212,7 +209,13 @@ export function PurchaseView({ purchaseId, items, procurements, isNew, openItem,
       content: <AttachmentList att={att} locked={locked} /> },
   ]
 
-  return (
+  return (<>
+    {picking && <OrderPositionsDialog rows={outstanding}
+      title={`Новая поставка из заказа «${c.code ?? `#${c.id}`}»`}
+      description="Отмеченные позиции войдут в черновик поставки в количестве остатка."
+      remainingTitle="Заказано − поступило"
+      verb="Создать поставку" icon="ci-inbox" requireSelection
+      onConfirm={makeReceipt} onClose={() => setPicking(false)} />}
     <FormShell
       id={c.id} code={c.code ?? ''} entity="заказ" locked={locked} error={err}
       // Мета (§13.6): счёт по табам + закрытость заказа числами (проект/дата — в полях).
@@ -233,8 +236,8 @@ export function PurchaseView({ purchaseId, items, procurements, isNew, openItem,
       onUnfix={() => run(api.unlockPurchase(c.id))}
       fixation={`purchases/${c.id}`}
       actions={[
-        { onClick: makeReceipt, label: 'Создать поставку', icon: 'ci-inbox',
-          title: receiptWhy, disabled: busy || !fixed || !open },
+        { onClick: () => setPicking(true), label: 'Создать поставку', icon: 'ci-inbox',
+          title: receiptWhy, disabled: busy || !fixed || outstanding.length === 0 },
         { onClick: att.pick, label: 'Загрузить', icon: 'ci-new-file',
           title: 'Загрузить файл (счёт, скан накладной) — появится в табе «Файлы»',
           disabled: att.busy }]}
@@ -304,7 +307,7 @@ export function PurchaseView({ purchaseId, items, procurements, isNew, openItem,
       </StatPanel>}
       tabs={tabs}
     />
-  )
+  </>)
 }
 
 // Строка заказа: заказано (автосейв, пока расфиксировано) + поступило/остаток + закрытость.

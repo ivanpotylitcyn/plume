@@ -1212,18 +1212,18 @@ def purchase_unlock(request, pk):
 
 @api_view(['POST'])
 def purchase_receipt(request, pk):
-    """Заказ → УПД (Ф6): родить черновик поставки, преднабитый остатком заказа.
-
-    Отдаём форму ПОСТАВКИ (не заказа): пользователь после клика попадает в неё —
-    править строки по бумажной накладной. Повторный вызов на частично закрытом
-    заказе даёт вторую накладную на остаток.
-    """
+    """Создать черновик поставки с остатком выбранных позиций и вернуть его форму."""
     p = get_object_or_404(models.Purchase, pk=pk)
     d = request.data
+    item_ids = None
+    if 'item_ids' in d:
+        item_ids = d['item_ids']
+        if not isinstance(item_ids, list) or any(type(i) is not int or i <= 0 for i in item_ids):
+            return _bad('item_ids — список id изделий.')
     try:
         r = engine.create_receipt_from_purchase(
             p, _actor(request), number=(d.get('number') or '').strip(),
-            date=d.get('date') or None)
+            date=d.get('date') or None, item_ids=item_ids)
     except ValidationError as e:
         return _bad(e.messages[0] if e.messages else e)
     return Response(engine.receipt_form(r), status=http.HTTP_201_CREATED)
